@@ -7,7 +7,7 @@ test('board: navigate, commit, undo, move, join, lock and restore', async ({page
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   const card=(n:string)=>page.locator('[data-id="'+n+'"]')
   const selected=page.locator('article.selected')
-  const panel=page.locator('dialog')
+  const panel=page.locator('dialog[aria-label="编辑编排"]')
   const status=page.getByRole('status')
   const submit=async()=>{
     await panel.getByText('保存',{exact:true}).click()

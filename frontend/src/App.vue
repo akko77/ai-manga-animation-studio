@@ -3,8 +3,29 @@ import {ref,computed,onMounted,nextTick} from 'vue'
 import {copy,number,rangeOf,makeGroup,merge,isContinuous,movement,request} from './layout'
 import type {Scene,Layout,Focus,Group} from './layout'
 import Still from './Still.vue'
+import Reader from './Reader.vue'
+import SceneTools,{type SceneInfo} from './SceneTools.vue'
 
-const api='scenes/noise/'
+const reading=ref(false)
+const scenes=ref<SceneInfo[]>([])
+function renamed(info:SceneInfo){
+  scenes.value=scenes.value.map(s=>s.id===info.id?info:s)
+  status.value='场景名称已保存'
+}
+const currentScene=ref(localStorage.getItem('ph.scene')||'noise')
+let api='scenes/noise/'
+async function changeScene(id:string,sid?:string){
+  await run(async()=>{
+    const index=await request('library')
+    scenes.value=index.scenes
+    currentScene.value=scenes.value.some(s=>s.id===id)?id:'noise'
+    api='scenes/'+currentScene.value+'/'
+    localStorage.setItem('ph.scene',currentScene.value)
+    if(sid)selected.value=sid
+    side.value='board'
+    reading.value=false
+  },sid?'分格已加入镜头编排':'已读取本地数据')
+}
 const scene=ref<Scene>({layoutRevision:0,cards:[],groups:[],shots:[],snapshots:[],undoId:null})
 const shots=computed(()=>scene.value.shots)
 const cards=computed(()=>Object.fromEntries(scene.value.cards.map(c=>[c.id,c])))
@@ -49,7 +70,7 @@ async function run(work:()=>Promise<unknown>,msg:string){
   } catch(e) {error.value=e instanceof Error?e.message:String(e)}
   finally {busy.value=false}
 }
-const reload=()=>run(async()=>{},'已读取本地数据')
+const reload=()=>changeScene(currentScene.value)
 onMounted(reload)
 const op=()=>({operationId:crypto.randomUUID(),expectedRevision:scene.value.layoutRevision})
 function save(layout:Layout,msg='编排已保存'){
@@ -181,24 +202,31 @@ function submit(){
 }
 </script>
 <template>
-<header><strong>PH <em>STUDIO</em></strong><span>镜头编排</span><i/>
+<Reader v-if="reading" :sceneId="currentScene" :target="active" :revision="scene.layoutRevision"
+  :sceneTitle="scenes.find(s=>s.id===currentScene)?.title||''" @back="reading=false" @added="changeScene"/>
+<template v-else>
+<header><strong>PH <em>STUDIO</em></strong><button :disabled="busy" @click="reading=true">漫画分格</button><span>镜头编排</span><i/>
   <small role="status">{{busy?'正在保存…':status}} · v{{scene.layoutRevision}}</small>
   <button id="undo" :disabled="!scene.undoId||busy" @click="undo">↶ 撤销编排</button>
   <button class="accent" :disabled="busy||!shots.length" @click="snapshot">保存顺序快照</button>
 </header>
 <main>
   <div v-if="error" role="alert">{{error}}　<button @click="reload">重新加载</button></div>
-  <div class="row"><h1>Noise <b>/</b> 身份揭晓</h1><small>本地样例　{{shots.length}} 镜 · {{groups.length}} 组</small>
+  <div class="row"><select aria-label="切换场景" :value="currentScene" :disabled="busy" style="max-width:350px;font-weight:bold" @change="changeScene(($event.target as HTMLSelectElement).value)">
+    <option v-for="s in scenes" :key="s.id" :value="s.id">{{s.title}}</option>
+  </select>
+  <SceneTools :scenes="scenes" :active="currentScene" :busy="busy" @choose="changeScene" @renamed="renamed"/>
+  <small>{{shots.length}} 镜 · {{groups.length}} 组</small>
     <i/><small>拖动 ⠿ 换序　·　← → 切镜　·　Alt + ← → 移动</small></div>
   <section class="rail" ref="strip" aria-label="镜头顺序">
     <article v-for="(s,i) in shots" :key="s.id" :data-id="s.id"
       :class="{selected:s.id===selected,insert:line===i,append:line===shots.length&&i===shots.length-1}"
       @dragover="over($event,i)" @drop.prevent="drop" @dragend="resetDrag">
       <div class="handle" :draggable="!busy" @dragstart="drag($event,i)" title="拖动调整顺序">
-        ⠿ {{number(i)}} <i/> {{s.id}}
+        ⠿ {{number(i)}} <i/> {{s.id.slice(0,5)}}
       </div>
       <button class="thumb" :disabled="busy" @keydown="nav($event,i)" @click="select(s.id)">
-        <Still :asset="s.id" :alt="s.id" :focus="cards[s.id].focus"/>
+        <Still :key="cards[s.id].crop" :asset="s.id" :alt="s.id" :focus="cards[s.id].focus"/>
         <span>{{shotTitle(i)}}</span>
       </button>
       <small :title="groupName(s.groupId)">{{groupName(s.groupId)}}</small>
@@ -207,8 +235,9 @@ function submit(){
   <div v-if="!shots.length" class="box">暂无镜头。请检查本机场景数据或重新加载。 <button @click="reload">重新加载</button></div>
   <div v-else-if="active" class="workspace">
     <section class="box original">
-      <div class="row"><h2>原作上下文</h2><i/><small>卷 09 · P.{{active.page}}</small></div>
-      <Still :asset="'p'+active.page" alt="漫画整页"/>
+      <div class="row"><h2>原作上下文</h2><i/><small>P.{{active.page}}</small>
+        <button v-if="active.book" @click="reading=true">查看原页</button></div>
+      <Still :asset="active.pageKey||'p'+active.page" alt="漫画整页"/>
     </section>
     <section class="box center">
       <div class="row"><small>{{active.id}}</small><h2>{{shotTitle(index)}}</h2><i/><small>{{active.region}}</small></div>
@@ -257,7 +286,7 @@ function submit(){
     </aside>
   </div>
 </main>
-<dialog ref="dialog">
+<dialog ref="dialog" aria-label="编辑编排">
   <form @submit.prevent="submit">
     <h2>{{mode}} · {{selected}}</h2>
     <div v-if="error" role="alert">{{error}}</div>
@@ -291,4 +320,5 @@ function submit(){
       <button class="solid" type="submit" :disabled="busy">保存</button></div>
   </form>
 </dialog>
+</template>
 </template>

@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .store import Edit, Studio, Thumbnail, Undo, sample
+from .library import Library, routes
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,6 +29,8 @@ def create_app():
     studio = Studio(Path(os.environ.get("PH_DB", ROOT / "data/studio.sqlite3")))
     app = FastAPI(title="PH Studio", docs_url=None, redoc_url=None, openapi_url=None)
     media = media_paths()
+    lib = Library(studio, ROOT / "data/tools.local.json")
+    app.include_router(routes(lib))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
 
     @app.middleware("http")
@@ -47,7 +50,7 @@ def create_app():
     def read(scene: str):
         result = studio.read(scene)
         for card in result["cards"]:
-            if card["id"] in media:
+            if card["id"] in media and not card.get("crop"):
                 card["source"] = media[card["id"]].name
         return result
 
@@ -69,7 +72,7 @@ def create_app():
 
     @app.get("/api/media/{key}")
     def image(key: str):
-        path = media.get(key)
+        path = lib.media(key) or media.get(key)
         if not path or not path.is_file() or not path.resolve().is_relative_to(path.parent.resolve()):
             raise HTTPException(404, "本机未找到示例图片")
         return FileResponse(path)

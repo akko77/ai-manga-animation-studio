@@ -2,6 +2,7 @@ export type Group = {id:string, name:string, note:string, locked:boolean}
 export type Shot = {id:string, groupId:string|null}
 export type Focus = {mode:'cover'|'contain',x:number,y:number}
 export type Card = {id:string, title?:string, page:number, source:string, region:string,
+  book?:string,pageKey?:string,crop?:string,
   sourceLinkId:string, focusRevision:number, focus:Focus}
 export type Layout = {shots:Shot[],groups:Group[]}
 export type Scene = Layout & {cards:Card[],layoutRevision:number,undoId:string|null,
@@ -48,7 +49,7 @@ export async function request(path:string,method='GET',body?:unknown) {
   const result=await resp.json()
   if(!resp.ok) {
     const d=result.detail
-    throw new Error(typeof d==='string'?d:d?.message??'保存失败，请检查内容或重新加载')
+    throw new Error(typeof d==='string'?d:d?.message??'请求失败，请检查页面范围或重新加载')
   }
   return result
 }
