@@ -1,0 +1,44 @@
+# Local environment & outputs
+.venv*/
+.uv-*/
+.npm-cache/
+node_modules/
+dist/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.env*
+*.log
+*.sqlite*
+*.db
+/data/
+/exports/
+/cache/
+/backups/
+test-results/
+playwright-report/
+/tmp/
+# Historical demos contain local script excerpts and paths
+/*.html
+/*.md
+!/README.md
+/docs/
+/specs/
+# Production media and private settings
+*.jpg
+*.jpeg
+*.webp
+*.png
+*.wav
+*.mp3
+*.mp4
+*.mobi
+*.pdf
+*.zip
+*.safetensors
+*.ckpt
+*.pth
+*.pem
+*.key
+*.local.json

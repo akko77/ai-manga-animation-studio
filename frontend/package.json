@@ -1,0 +1,17 @@
+{
+  "name": "ph-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build",
+    "test": "node ./run-tests.mjs"
+  },
+  "dependencies": {"vue": "3.5.48"},
+  "devDependencies": {
+    "vite": "^7.2.0",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "typescript": "~5.9.3",
+    "vue-tsc": "^3.1.0",
+    "@playwright/test": "^1.56.0"
+  }
+}

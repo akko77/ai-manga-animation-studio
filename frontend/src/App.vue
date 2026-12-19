@@ -1,0 +1,284 @@
+<script setup lang="ts">
+import {ref,computed,onMounted,nextTick} from 'vue'
+import {copy,number,rangeOf,makeGroup,merge,isContinuous,movement,request} from './layout'
+import type {Scene,Layout,Focus,Group} from './layout'
+import Still from './Still.vue'
+
+const api='scenes/noise/'
+const scene=ref<Scene>({layoutRevision:0,cards:[],groups:[],shots:[],snapshots:[],undoId:null})
+const shots=computed(()=>scene.value.shots)
+const cards=computed(()=>Object.fromEntries(scene.value.cards.map(c=>[c.id,c])))
+const groups=computed(()=>scene.value.groups.map(g=>({...g,span:rangeOf(scene.value,g.id)}))
+  .sort((a,b)=>a.span[0]-b.span[0]))
+const selected=ref(localStorage.getItem('ph.selected')||'S04')
+const index=computed(()=>shots.value.findIndex(s=>s.id===selected.value))
+const active=computed(()=>cards.value[selected.value])
+const group=computed(()=>groups.value.find(g=>g.id===shots.value[index.value]?.groupId))
+const groupName=(id:string|null)=>groups.value.find(g=>g.id===id)?.name??'未分组'
+const status=ref('连接本地数据库…'),error=ref(''),busy=ref(false)
+const dragging=ref(-1),line=ref(-1),strip=ref<HTMLElement>(),dialog=ref<HTMLDialogElement>()
+const mode=ref(''),focus=ref<Focus>({x:50,y:50,mode:'cover'})
+const start=ref(0),end=ref(0),target=ref(0),name=ref(''),note=ref('')
+const gid=ref<string|null>(null)
+const side=ref('board')
+const moveOptions=computed(()=>index.value<0?[]:movement(scene.value,index.value,target.value).options)
+const sourceWillEmpty=computed(()=>group.value && group.value.span[0]===group.value.span[1] && gid.value!==group.value.id)
+const canSplit=computed(()=>group.value && index.value>group.value.span[0]&&!group.value.locked)
+const nextGroup=computed(()=>groups.value.find(g=>g.span[0]===(group.value?.span[1]??-2)+1))
+function select(id:string,keyboard=false) {
+  selected.value=id
+  localStorage.setItem('ph.selected',id)
+  nextTick(()=>{
+    const b=strip.value?.querySelector<HTMLElement>('.selected .thumb')
+    b?.scrollIntoView({inline:'nearest',block:'nearest'})
+    if(keyboard)b?.focus({preventScroll:true})
+  })
+}
+async function load(){
+  const data:Scene=await request(api+'layout')
+  scene.value=data
+  if(data.shots.length)select(data.shots.some(s=>s.id===selected.value)?selected.value:data.shots[0].id)
+}
+async function run(work:()=>Promise<unknown>,msg:string){
+  if(busy.value)return
+  busy.value=true;error.value=''
+  try {
+    await work();await load();status.value=msg;dialog.value?.close()
+  } catch(e) {error.value=e instanceof Error?e.message:String(e)}
+  finally {busy.value=false}
+}
+const reload=()=>run(async()=>{},'已读取本地数据')
+onMounted(reload)
+const op=()=>({operationId:crypto.randomUUID(),expectedRevision:scene.value.layoutRevision})
+function save(layout:Layout,msg='编排已保存'){
+  layout.groups=layout.groups.filter(g=>layout.shots.some(s=>s.groupId===g.id))
+  if(!isContinuous(layout)){error.value='操作会拆开原组，请先在分界处拆分。';return}
+  return run(()=>request(api+'layout','PUT',{...op(),...layout}),msg)
+}
+function undo(){
+  run(()=>request(api+'layout/undo','POST',{...op(),targetChangeId:scene.value.undoId}),'已撤销最近一次编排')
+}
+function snapshot(){
+  run(()=>request(api+'snapshots?expected='+scene.value.layoutRevision,'POST'),'已保存独立顺序快照')
+  side.value='history'
+}
+function open(kind:string){
+  error.value='';mode.value=kind;dialog.value?.showModal()
+}
+function changeTarget(i:number){
+  target.value=i;gid.value=shots.value[i].groupId
+}
+function move(i:number,explicit=false){
+  if(busy.value||i<0||i>=shots.value.length)return
+  changeTarget(i)
+  if(explicit||shots.value[i].groupId!==shots.value[index.value].groupId)open('移动镜头')
+  else if(i!==index.value)commitMove()
+}
+function commitMove(){
+  const {layout,shot}=movement(scene.value,index.value,target.value)
+  shot.groupId=gid.value
+  save(layout,'已移动 '+shot.id)
+}
+function nav(e:KeyboardEvent,i:number){
+  const distance=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0
+  if(!distance||busy.value)return
+  e.preventDefault()
+  if(e.altKey)move(i+distance)
+  else if(shots.value[i+distance])select(shots.value[i+distance].id,true)
+}
+function drag(e:DragEvent,i:number){
+  select(shots.value[i].id)
+  dragging.value=i
+  e.dataTransfer!.setData('text/plain',selected.value)
+  e.dataTransfer!.effectAllowed='move'
+}
+function over(e:DragEvent,i:number){
+  if(dragging.value<0)return
+  e.preventDefault()
+  const rect=(e.currentTarget as HTMLElement).getBoundingClientRect()
+  line.value=i+(e.clientX>rect.left+rect.width/2?1:0)
+  const track=strip.value!,box=track.getBoundingClientRect()
+  if(e.clientX<box.left+44)track.scrollLeft-=15
+  if(e.clientX>box.right-44)track.scrollLeft+=15
+}
+function resetDrag(){dragging.value=-1;line.value=-1}
+function drop(){
+  if(dragging.value<0||line.value<0)return
+  const i=line.value-(line.value>dragging.value?1:0)
+  resetDrag();move(i)
+}
+function editGroup(kind:string){
+  const g=group.value
+  name.value=kind==='编辑动作组'?g!.name:''
+  note.value=kind==='编辑动作组'?g!.note:''
+  start.value=kind==='编辑动作组'?g!.span[0]:index.value
+  end.value=kind==='新建动作组'?index.value:g!.span[1]
+  open(kind)
+}
+function commitGroup(){
+  const layout=copy(scene.value)
+  if(!name.value.trim()||start.value>end.value){error.value='请检查组名和起止位置';return}
+  const editing=mode.value==='编辑动作组'
+  const g=editing?layout.groups.find(x=>x.id===group.value!.id)!:makeGroup(name.value)
+  if(!editing)layout.groups.push(g)
+  g.name=name.value.trim();g.note=note.value
+  layout.shots.forEach((s,i)=>{
+    if(i>=start.value&&i<=end.value)s.groupId=g.id
+    else if(s.groupId===g.id)s.groupId=null
+  })
+  const gone=scene.value.groups.filter(x=>!layout.shots.some(s=>s.groupId===x.id))
+  if(gone.length&&!confirm('以下空组将归档，可撤销：'+gone.map(x=>x.name).join('、')))return
+  save(layout)
+}
+function modifyGroup(action:string){
+  const layout=copy(scene.value)
+  const g=layout.groups.find(x=>x.id===group.value!.id)!
+  if(action==='lock')g.locked=!g.locked
+  if(action==='merge'){
+    if(!confirm('合并到当前组并保留两组备注？'))return
+    merge(layout,g.id,nextGroup.value!.id)
+  }
+  if(action==='remove'){
+    if(!confirm('解散该组并保留所有镜头？'))return
+    layout.shots.forEach(s=>{if(s.groupId===g.id)s.groupId=null})
+  }
+  save(layout)
+}
+function boundary(g:Group,idx:number,d:number){
+  const other=groups.value[idx+1]
+  const edge=rangeOf(scene.value,g.id)[1]
+  const layout=copy(scene.value)
+  layout.shots[d>0?edge+1:edge].groupId=d>0?g.id:other.id
+  save(layout,'已调整两组分界')
+}
+function saveFocus(){
+  const card=active.value
+  run(()=>request('shots/'+card.id+'/thumbnail','PATCH',{sourceLinkId:card.sourceLinkId,
+    expectedRevision:card.focusRevision,...focus.value}),'缩略图已保存')
+}
+function pan(e:PointerEvent){
+  if(!e.buttons)return
+  const el=e.currentTarget as HTMLElement
+  el.setPointerCapture(e.pointerId)
+  const r=el.getBoundingClientRect()
+  const pct=(n:number)=>Math.round(Math.max(0,Math.min(100,n*100)))
+  focus.value.x=pct((e.clientX-r.left)/r.width);focus.value.y=pct((e.clientY-r.top)/r.height)
+}
+function submit(){
+  if(mode.value==='移动镜头')commitMove()
+  else if(mode.value==='调整缩略图')saveFocus()
+  else commitGroup()
+}
+</script>
+<template>
+<header><strong>PH <em>STUDIO</em></strong><span>镜头编排</span><i/>
+  <small role="status">{{busy?'正在保存…':status}} · v{{scene.layoutRevision}}</small>
+  <button id="undo" :disabled="!scene.undoId||busy" @click="undo">↶ 撤销编排</button>
+  <button class="accent" :disabled="busy||!shots.length" @click="snapshot">保存顺序快照</button>
+</header>
+<main>
+  <div v-if="error" role="alert">{{error}}　<button @click="reload">重新加载</button></div>
+  <div class="row"><h1>Noise <b>/</b> 身份揭晓</h1><small>本地样例　{{shots.length}} 镜 · {{groups.length}} 组</small>
+    <i/><small>拖动 ⠿ 换序　·　← → 切镜　·　Alt + ← → 移动</small></div>
+  <section class="rail" ref="strip" aria-label="镜头顺序">
+    <article v-for="(s,i) in shots" :key="s.id" :data-id="s.id"
+      :class="{selected:s.id===selected,insert:line===i,append:line===shots.length&&i===shots.length-1}"
+      @dragover="over($event,i)" @drop.prevent="drop" @dragend="resetDrag">
+      <div class="handle" :draggable="!busy" @dragstart="drag($event,i)" title="拖动调整顺序">
+        ⠿ {{number(i)}} <i/> {{s.id}}
+      </div>
+      <button class="thumb" :disabled="busy" @keydown="nav($event,i)" @click="select(s.id)">
+        <Still :asset="s.id" :alt="s.id" :focus="cards[s.id].focus"/>
+        <span>{{cards[s.id].title}}</span>
+      </button>
+      <small :title="groupName(s.groupId)">{{groupName(s.groupId)}}</small>
+    </article>
+  </section>
+  <div v-if="!shots.length" class="box">暂无镜头。请检查本机场景数据或重新加载。 <button @click="reload">重新加载</button></div>
+  <div v-else-if="active" class="workspace">
+    <section class="box original">
+      <div class="row"><h2>原作上下文</h2><i/><small>卷 09 · P.{{active.page}}</small></div>
+      <Still :asset="'p'+active.page" alt="漫画整页"/>
+    </section>
+    <section class="box center">
+      <div class="row"><small>{{active.id}}</small><h2>{{active.title}}</h2><i/><small>{{active.region}}</small></div>
+      <div class="stage"><Still :asset="selected" :alt="active.title"/></div>
+      <small>{{active.source}}</small>
+      <div class="row buttons">
+        <button id="left" :disabled="busy||index===0" @click="move(index-1)">← 左移</button>
+        <button id="right" :disabled="busy||index===shots.length-1" @click="move(index+1)">右移 →</button>
+        <button :disabled="busy" @click="move(index,true)">移至…</button>
+        <button :disabled="busy" @click="focus={...active.focus};open('调整缩略图')">调整缩略图</button>
+      </div>
+      <div class="detail"><small>所在动作组</small><h2>{{group?.name??'未分组'}} {{group?.locked?' · 已锁定':''}}</h2>
+        <p>{{group?.note||'可以为动作组记录前一镜的收尾姿势、下一镜的起始动作。'}}</p></div>
+    </section>
+    <aside class="box">
+      <div class="row tabs"><button :class="{solid:side==='board'}" @click="side='board'">动作组</button>
+        <button :class="{solid:side==='history'}" @click="side='history'">快照 · {{scene.snapshots.length}}</button></div>
+      <template v-if="side==='board'">
+        <div class="groups" v-for="(g,i) in groups" :key="g.id">
+          <button class="group" :class="{current:g.id===group?.id}" @click="select(shots[g.span[0]].id)">
+            <strong>{{g.name}}</strong><i/><small>{{g.locked?'锁定 · ':''}}{{number(g.span[0])}}–{{number(g.span[1])}}</small>
+          </button>
+          <div class="row boundary" v-if="groups[i+1]?.span[0]===g.span[1]+1">
+            <button :disabled="busy||g.locked||groups[i+1].locked||g.span[0]===g.span[1]" @click="boundary(g,i,-1)">←</button>
+            <small>移动分界</small>
+            <button :disabled="busy||g.locked||groups[i+1].locked||groups[i+1].span[0]===groups[i+1].span[1]" @click="boundary(g,i,1)">→</button>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="solid" :disabled="busy" @click="editGroup('新建动作组')">＋ 新建组</button>
+          <button :disabled="busy||!group" @click="editGroup('编辑动作组')">编辑当前组</button>
+          <button :disabled="busy||!canSplit" @click="editGroup('从当前镜头拆分')">从本镜拆分</button>
+          <button :disabled="busy||!nextGroup||nextGroup.locked||group?.locked" @click="modifyGroup('merge')">合并下一组</button>
+          <button :disabled="busy||!group" @click="modifyGroup('lock')">{{group?.locked?'解锁':'锁定'}}组界</button>
+          <button :disabled="busy||!group||group.locked" @click="modifyGroup('remove')">解散当前组</button>
+        </div>
+        <small>锁定组界后，组内仍可换序。移动分界只调整相邻组的成员。</small>
+      </template>
+      <template v-else>
+        <p v-if="!scene.snapshots.length">保存一份当前镜头顺序，供后续调整时对照。</p>
+        <div v-for="item in scene.snapshots" class="detail" :key="item.id">
+          <b>#{{item.id}} · v{{item.revision}}</b> <small>{{item.created}} UTC</small>
+          <p>{{item.shots.map(s=>s.id).join(' › ')}}</p>
+        </div>
+      </template>
+    </aside>
+  </div>
+</main>
+<dialog ref="dialog">
+  <form @submit.prevent="submit">
+    <h2>{{mode}} · {{selected}}</h2>
+    <div v-if="error" role="alert">{{error}}</div>
+    <template v-if="mode==='移动镜头'">
+      <label>移动后顺序<select :value="target" @change="changeTarget(Number(($event.target as HTMLSelectElement).value))">
+        <option v-for="(_,i) in shots" :key="i" :value="i">第 {{number(i)}} 镜</option></select></label>
+      <label>移入<select v-model="gid"><option v-for="id in moveOptions" :key="id??'null'" :value="id">{{groupName(id)}}</option></select></label>
+      <p v-if="sourceWillEmpty">原组将变空并归档，可撤销。</p>
+    </template>
+    <template v-else-if="mode==='调整缩略图'">
+      <div class="focus" @pointerdown="pan" @pointermove="pan">
+        <Still :asset="selected" :alt="selected" :focus="focus"/>
+      </div>
+      <small>在图上拖动焦点。填满时，超出卡片的方向可平移。</small>
+      <label>显示方式<select v-model="focus.mode"><option value="cover">填满卡片</option><option value="contain">适应全图</option></select></label>
+      <label>水平<input type="range" v-model.number="focus.x"></label>
+      <label>垂直<input type="range" v-model.number="focus.y"></label>
+      <button type="button" @click="focus={x:50,y:50,mode:'cover'}">重置居中</button>
+    </template>
+    <template v-else>
+      <label>组名<input required v-model.trim="name" maxlength="60"></label>
+      <div class="row">
+        <label>从<select v-model="start" :disabled="mode==='从当前镜头拆分'||(mode==='编辑动作组'&&group?.locked)">
+          <option v-for="(s,i) in shots" :key="s.id" :value="i">{{number(i)}} · {{s.id}}</option></select></label>
+        <label>至<select v-model="end" :disabled="mode==='从当前镜头拆分'||(mode==='编辑动作组'&&group?.locked)">
+          <option v-for="(s,i) in shots" :key="s.id" :value="i">{{number(i)}} · {{s.id}}</option></select></label>
+      </div>
+      <label>衔接备注<textarea v-model="note" rows="4" maxlength="3000"></textarea></label>
+    </template>
+    <div class="row"><i/><button type="button" @click="dialog?.close();error=''">取消</button>
+      <button class="solid" type="submit" :disabled="busy">保存</button></div>
+  </form>
+</dialog>
+</template>
