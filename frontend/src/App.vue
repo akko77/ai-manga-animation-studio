@@ -9,12 +9,14 @@ const scene=ref<Scene>({layoutRevision:0,cards:[],groups:[],shots:[],snapshots:[
 const shots=computed(()=>scene.value.shots)
 const cards=computed(()=>Object.fromEntries(scene.value.cards.map(c=>[c.id,c])))
 const groups=computed(()=>scene.value.groups.map(g=>({...g,span:rangeOf(scene.value,g.id)}))
-  .sort((a,b)=>a.span[0]-b.span[0]))
+  .sort((a,b)=>a.span[0]-b.span[0])
+  .map((g,i)=>({...g,label:g.name||'第 '+number(i)+' 组'})))
 const selected=ref(localStorage.getItem('ph.selected')||'S04')
 const index=computed(()=>shots.value.findIndex(s=>s.id===selected.value))
 const active=computed(()=>cards.value[selected.value])
 const group=computed(()=>groups.value.find(g=>g.id===shots.value[index.value]?.groupId))
-const groupName=(id:string|null)=>groups.value.find(g=>g.id===id)?.name??'未分组'
+const groupName=(id:string|null)=>groups.value.find(g=>g.id===id)?.label??'未分组'
+const shotTitle=(i:number)=>cards.value[shots.value[i].id].title||'镜头 '+number(i)
 const status=ref('连接本地数据库…'),error=ref(''),busy=ref(false)
 const dragging=ref(-1),line=ref(-1),strip=ref<HTMLElement>(),dialog=ref<HTMLDialogElement>()
 const mode=ref(''),focus=ref<Focus>({x:50,y:50,mode:'cover'})
@@ -107,6 +109,14 @@ function drop(){
   const i=line.value-(line.value>dragging.value?1:0)
   resetDrag();move(i)
 }
+function splitHere(){
+  if(!canSplit.value)return
+  const layout=copy(scene.value)
+  const right=makeGroup('')
+  layout.groups.push(right)
+  for(let i=index.value;i<=group.value!.span[1];i++)layout.shots[i].groupId=right.id
+  save(layout,'已从本镜拆分，可撤销')
+}
 function editGroup(kind:string){
   const g=group.value
   name.value=kind==='编辑动作组'?g!.name:''
@@ -117,7 +127,7 @@ function editGroup(kind:string){
 }
 function commitGroup(){
   const layout=copy(scene.value)
-  if(!name.value.trim()||start.value>end.value){error.value='请检查组名和起止位置';return}
+  if(start.value>end.value){error.value='起始镜头不能晚于结束镜头';return}
   const editing=mode.value==='编辑动作组'
   const g=editing?layout.groups.find(x=>x.id===group.value!.id)!:makeGroup(name.value)
   if(!editing)layout.groups.push(g)
@@ -127,7 +137,7 @@ function commitGroup(){
     else if(s.groupId===g.id)s.groupId=null
   })
   const gone=scene.value.groups.filter(x=>!layout.shots.some(s=>s.groupId===x.id))
-  if(gone.length&&!confirm('以下空组将归档，可撤销：'+gone.map(x=>x.name).join('、')))return
+  if(gone.length&&!confirm('以下空组将归档，可撤销：'+gone.map(x=>groupName(x.id)).join('、')))return
   save(layout)
 }
 function modifyGroup(action:string){
@@ -189,7 +199,7 @@ function submit(){
       </div>
       <button class="thumb" :disabled="busy" @keydown="nav($event,i)" @click="select(s.id)">
         <Still :asset="s.id" :alt="s.id" :focus="cards[s.id].focus"/>
-        <span>{{cards[s.id].title}}</span>
+        <span>{{shotTitle(i)}}</span>
       </button>
       <small :title="groupName(s.groupId)">{{groupName(s.groupId)}}</small>
     </article>
@@ -201,8 +211,8 @@ function submit(){
       <Still :asset="'p'+active.page" alt="漫画整页"/>
     </section>
     <section class="box center">
-      <div class="row"><small>{{active.id}}</small><h2>{{active.title}}</h2><i/><small>{{active.region}}</small></div>
-      <div class="stage"><Still :asset="selected" :alt="active.title"/></div>
+      <div class="row"><small>{{active.id}}</small><h2>{{shotTitle(index)}}</h2><i/><small>{{active.region}}</small></div>
+      <div class="stage"><Still :asset="selected" :alt="shotTitle(index)"/></div>
       <small>{{active.source}}</small>
       <div class="row buttons">
         <button id="left" :disabled="busy||index===0" @click="move(index-1)">← 左移</button>
@@ -210,7 +220,7 @@ function submit(){
         <button :disabled="busy" @click="move(index,true)">移至…</button>
         <button :disabled="busy" @click="focus={...active.focus};open('调整缩略图')">调整缩略图</button>
       </div>
-      <div class="detail"><small>所在动作组</small><h2>{{group?.name??'未分组'}} {{group?.locked?' · 已锁定':''}}</h2>
+      <div class="detail"><small>所在动作组</small><h2>{{group?.label??'未分组'}} {{group?.locked?' · 已锁定':''}}</h2>
         <p>{{group?.note||'可以为动作组记录前一镜的收尾姿势、下一镜的起始动作。'}}</p></div>
     </section>
     <aside class="box">
@@ -219,7 +229,7 @@ function submit(){
       <template v-if="side==='board'">
         <div class="groups" v-for="(g,i) in groups" :key="g.id">
           <button class="group" :class="{current:g.id===group?.id}" @click="select(shots[g.span[0]].id)">
-            <strong>{{g.name}}</strong><i/><small>{{g.locked?'锁定 · ':''}}{{number(g.span[0])}}–{{number(g.span[1])}}</small>
+            <strong>{{g.label}}</strong><i/><small>{{g.locked?'锁定 · ':''}}{{number(g.span[0])}}–{{number(g.span[1])}}</small>
           </button>
           <div class="row boundary" v-if="groups[i+1]?.span[0]===g.span[1]+1">
             <button :disabled="busy||g.locked||groups[i+1].locked||g.span[0]===g.span[1]" @click="boundary(g,i,-1)">←</button>
@@ -230,7 +240,7 @@ function submit(){
         <div class="actions">
           <button class="solid" :disabled="busy" @click="editGroup('新建动作组')">＋ 新建组</button>
           <button :disabled="busy||!group" @click="editGroup('编辑动作组')">编辑当前组</button>
-          <button :disabled="busy||!canSplit" @click="editGroup('从当前镜头拆分')">从本镜拆分</button>
+          <button :disabled="busy||!canSplit" @click="splitHere">从本镜拆分</button>
           <button :disabled="busy||!nextGroup||nextGroup.locked||group?.locked" @click="modifyGroup('merge')">合并下一组</button>
           <button :disabled="busy||!group" @click="modifyGroup('lock')">{{group?.locked?'解锁':'锁定'}}组界</button>
           <button :disabled="busy||!group||group.locked" @click="modifyGroup('remove')">解散当前组</button>
@@ -268,14 +278,14 @@ function submit(){
       <button type="button" @click="focus={x:50,y:50,mode:'cover'}">重置居中</button>
     </template>
     <template v-else>
-      <label>组名<input required v-model.trim="name" maxlength="60"></label>
+      <label v-if="mode==='编辑动作组'">组名（选填）<input v-model.trim="name" placeholder="留空使用自动编号" maxlength="60"></label>
       <div class="row">
-        <label>从<select v-model="start" :disabled="mode==='从当前镜头拆分'||(mode==='编辑动作组'&&group?.locked)">
+        <label>从<select v-model="start" :disabled="mode==='编辑动作组'&&group?.locked">
           <option v-for="(s,i) in shots" :key="s.id" :value="i">{{number(i)}} · {{s.id}}</option></select></label>
-        <label>至<select v-model="end" :disabled="mode==='从当前镜头拆分'||(mode==='编辑动作组'&&group?.locked)">
+        <label>至<select v-model="end" :disabled="mode==='编辑动作组'&&group?.locked">
           <option v-for="(s,i) in shots" :key="s.id" :value="i">{{number(i)}} · {{s.id}}</option></select></label>
       </div>
-      <label>衔接备注<textarea v-model="note" rows="4" maxlength="3000"></textarea></label>
+      <label v-if="mode==='编辑动作组'">衔接备注（选填）<textarea v-model="note" rows="4" maxlength="3000"></textarea></label>
     </template>
     <div class="row"><i/><button type="button" @click="dialog?.close();error=''">取消</button>
       <button class="solid" type="submit" :disabled="busy">保存</button></div>

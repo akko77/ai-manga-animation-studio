@@ -15,7 +15,7 @@ class StrictModel(BaseModel):
 
 class Group(StrictModel):
     id: str = Field(min_length=1, max_length=64)
-    name: str = Field(min_length=1, max_length=60)
+    name: str = Field(default="", max_length=60)
     locked: bool = False
     note: str = Field(default="", max_length=3000)
 
@@ -48,10 +48,9 @@ class Thumbnail(StrictModel):
 
 
 def sample():
-    names = "换衣 三人对话 袖套落地 解扣 戴兜帽 斗篷掠过 试探 听见低笑 撑地 改口 揭晓".split()
     cards = []
-    for n, title in enumerate(names, 1):
-        cards.append(dict(id=f"S{n:02}", title=title, source=f"S{4 if n == 5 else n:02}.jpg",
+    for n in range(1, 12):
+        cards.append(dict(id=f"S{n:02}", source=f"S{4 if n == 5 else n:02}.jpg",
                           page=34 if n < 7 else 35 if n < 11 else 36,
                           region={4:"上方分格", 5:"下方分格"}.get(n, "全图")))
     return cards
@@ -102,9 +101,7 @@ class Studio:
             db.execute("""CREATE TABLE snapshot(id INTEGER PRIMARY KEY, scene TEXT REFERENCES scene(id),
                         revision INTEGER, body TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP)""")
             seed = cards if cards is not None else sample()
-            groups = [] if cards is not None else [
-                Group(id=k, name=n).model_dump() for k, n in
-                zip("ABC", ["换衣与对话", "斗篷动作", "试探与揭晓"])]
+            groups = [] if cards is not None else [Group(id=k).model_dump() for k in "ABC"]
             rows = [dict(id=c["id"], groupId="AAABBBCCCCC"[i] if groups else None)
                     for i, c in enumerate(seed)]
             db.execute("INSERT INTO scene VALUES ('noise',0,?)",

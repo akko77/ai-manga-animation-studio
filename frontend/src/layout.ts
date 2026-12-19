@@ -1,7 +1,7 @@
 export type Group = {id:string, name:string, note:string, locked:boolean}
 export type Shot = {id:string, groupId:string|null}
 export type Focus = {mode:'cover'|'contain',x:number,y:number}
-export type Card = {id:string, title:string, page:number, source:string, region:string,
+export type Card = {id:string, title?:string, page:number, source:string, region:string,
   sourceLinkId:string, focusRevision:number, focus:Focus}
 export type Layout = {shots:Shot[],groups:Group[]}
 export type Scene = Layout & {cards:Card[],layoutRevision:number,undoId:string|null,
