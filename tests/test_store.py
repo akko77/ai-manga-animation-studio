@@ -4,7 +4,8 @@ from contextlib import closing
 import pytest
 from fastapi import HTTPException
 
-from backend.store import Studio, Edit, Thumbnail, Undo, sample
+from backend.store import Studio, Edit, Thumbnail, Undo
+from backend.demo import sample
 
 
 @pytest.fixture

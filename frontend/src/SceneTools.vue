@@ -5,7 +5,12 @@ import {request} from './layout'
 type Source={label:string,title:string,pages:number[]}
 export type SceneInfo={id:string,title:string,name:string,defaultName:string,prefix:string,sources:Source[]}
 const props=defineProps<{scenes:SceneInfo[],active:string,busy:boolean}>()
-const emit=defineEmits<{choose:[id:string],renamed:[info:SceneInfo]}>()
+const emit=defineEmits<{choose:[id:string],renamed:[info:SceneInfo],remove:[],trash:[]}>()
+const menu=ref<HTMLDetailsElement>()
+function closeMenu(){if(menu.value)menu.value.open=false}
+function blurMenu(e:FocusEvent){
+  if(!menu.value?.contains(e.relatedTarget as Node|null))closeMenu()
+}
 const current=computed(()=>props.scenes.find(s=>s.id===props.active))
 const edit=ref<HTMLDialogElement>(),search=ref<HTMLDialogElement>()
 const query=ref(''),name=ref(''),error=ref(''),saving=ref(false)
@@ -18,7 +23,7 @@ const matches=computed(()=>{
     const text=compact([s.title,s.defaultName,...s.sources.map(r=>r.title)].join(' '))
     const refs=s.sources.filter(r=>tokens.every(t=>{
       const volume=t.match(/^(?:第)?(\d+(?:\.\d+)?)卷$/)||t.match(/^(?:vol\.?|卷)(\d+(?:\.\d+)?)$/)
-      if(volume)return Number(r.label.match(/^第([\d.]+)卷$/)?.[1])===Number(volume[1])
+      if(volume)return Number(r.label.match(/^第([\d.]+)卷(?:_|$)/)?.[1])===Number(volume[1])
       const page=t.match(/^(?:p\.?|第)?(\d+)页?$/)
       if(page)return r.pages.includes(Number(page[1]))||(/^\d+$/.test(t)&&compact(s.name).includes(t))
       return text.includes(compact(t))
@@ -54,7 +59,14 @@ async function submit(){
 
 <template>
   <button :disabled="busy||!current" @click="openSearch">搜索场景</button>
-  <button :disabled="busy||!current" @click="openRename">重命名</button>
+  <details ref="menu" @focusout="blurMenu" @keydown.esc="closeMenu">
+    <summary role="button" aria-label="场景操作">场景操作 ⋯</summary>
+    <div class="menu" @click="closeMenu">
+      <button :disabled="busy||!current" @click="openRename">重命名</button>
+      <button :disabled="busy" @click="emit('trash')">回收站</button>
+      <button class="danger" :disabled="busy||!current" @click="emit('remove')">删除场景</button>
+    </div>
+  </details>
   <dialog ref="search" aria-label="搜索场景">
     <div class="row"><h2>搜索场景</h2><i/><button @click="search?.close()">关闭</button></div>
     <input ref="searchBox" type="search" v-model="query" aria-label="搜索关键词"
@@ -85,6 +97,11 @@ async function submit(){
   </dialog>
 </template>
 <style scoped>
+details{position:relative}
+summary{cursor:pointer;list-style:none;background:white;border:1px solid var(--line);border-radius:6px;padding:7px 12px}
+.menu{position:absolute;top:calc(100% + 5px);z-index:5;display:grid;width:132px;padding:5px;background:white;border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 18px #203b3524}
+.menu button{border:none;text-align:left}
+.menu button:hover{background:#f2f6f3}
 dialog{width:min(560px,94vw)}
 input{width:100%;margin-top:10px}
 .results{display:grid;gap:7px;margin-top:14px;max-height:50vh;overflow:auto}

@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from pydantic import Field
 
 from .store import StrictModel
+from .demo import LABELS
 
 
 class Rename(StrictModel):
@@ -41,33 +42,44 @@ def alias(title):
     return title.removeprefix("custom:")
 
 
-def scene_list(db):
+def scene_list(db, *, include_deleted=False):
     sources = {}
+    overrides = {bid:(volume,chapter) for bid,volume,chapter in db.execute("""
+        SELECT id,json_extract(body,'$.volume'),json_extract(body,'$.chapter') FROM book_info
+        WHERE body IS NOT NULL""")}
     for scene, book, title, page in db.execute("""
         SELECT DISTINCT s.scene,b.id,b.title,json_extract(s.content,'$.page')
         FROM shot s LEFT JOIN book b ON b.id=json_extract(s.content,'$.book')
+        WHERE NOT EXISTS (SELECT 1 FROM recycle WHERE scene=s.scene AND sid=s.id)
         ORDER BY s.scene, b.title, b.id, 4
     """):
         if not isinstance(page, int) or page <= 0:
             continue
         # The built-in sample is the only source predating the book table.
-        title = title or ("第09卷" if scene == "noise" else "原页")
+        title = title or LABELS.get(scene, ("原页", ""))[0]
+        volume, chapter = overrides.get(book, ("",""))
+        label = volume_label("卷"+volume) if volume and volume.isdigit() else volume or volume_label(title)
+        if chapter:
+            label += "_" + (f"第{chapter}话" if chapter.isdigit() else chapter)
         group = sources.setdefault(scene, {}).setdefault(book, {
-            "title": title, "label": volume_label(title), "pages": []
+            "title": title, "label": label, "pages": []
         })
         group["pages"].append(page)
 
     result = []
     serial = 0
-    for sid, revision, stored in db.execute("""
-        SELECT s.id,s.revision,t.title FROM scene s
+    for sid, revision, stored, deleted in db.execute("""
+        SELECT s.id,s.revision,t.title,r.scene FROM scene s
+        LEFT JOIN recycle r ON r.scene=s.id AND r.sid=''
         LEFT JOIN scene_title t ON t.id=s.id ORDER BY s.rowid
     """):
-        if sid == "noise":
-            default = "Noise · 身份揭晓"
+        if sid in LABELS:
+            default = LABELS[sid][1]
         else:
             serial += 1
             default = f"场景{serial:02}"
+        if deleted and not include_deleted:
+            continue
         refs = list(sources.get(sid, {}).values())
         prefix = " / ".join(f"{r['label']}_{page_ranges(r['pages'])}" for r in refs)
         name = alias(stored)

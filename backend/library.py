@@ -8,18 +8,19 @@ import subprocess
 import threading
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import uuid4
 
 import pypdfium2 as pdfium
-from fastapi import APIRouter, HTTPException, UploadFile
+from fastapi import Depends, APIRouter, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
 from pydantic import Field, model_validator
 
 from .store import Studio, StrictModel
 from .scene_names import Rename, rename, scene_list
-from . import comparison, mobi
+from . import books, comparison, mobi
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".webp", ".png", ".bmp"}
 PDF_LOCK = threading.Lock()  # PDFium must not be called concurrently
@@ -94,22 +95,29 @@ def verify_image(im):
 
 
 class Library:
-    def __init__(self, studio: Studio, config=None):
+    def __init__(self, studio: Studio, config=None, *, project=False):
+        self.project = project
         self.store = studio
         self.base = studio.path.parent
         self.sources = self.base / "sources"
-        self.cache = self.base / "pages"
+        self.cache = self.base / ("cache/pages" if project else "pages")
         self.crops = self.base / "crops"
         for folder in (self.sources, self.cache, self.crops):
-            folder.mkdir(exist_ok=True)
+            if not folder.resolve().is_relative_to(self.base.resolve()):
+                raise HTTPException(409,"项目存储目录异常")
+            folder.mkdir(parents=True, exist_ok=True)
         self.library = self.extractor = None
         if config and config.is_file():
             settings = json.loads(config.read_text(encoding="utf-8-sig"))
-            if settings.get("library"):
+            if not project and settings.get("library"):
                 self.library = (config.parent/settings["library"]).resolve()
             if settings.get("extractor"):
                 self.extractor = (config.parent/settings["extractor"]).resolve()
+        self.origins = {}
         self.migrate()
+        with self.store.transaction(True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS book_info(
+                       id TEXT PRIMARY KEY REFERENCES book(id), revision INTEGER, body TEXT)""")
 
     def migrate(self):
         with self.store.transaction() as db:
@@ -154,7 +162,39 @@ class Library:
                     entries[p.relative_to(self.library).as_posix()] = p
         return entries
 
-    def register(self, files, *, reference=False):
+    def file_path(self, item):
+        if not self.project:
+            return Path(item["path"])
+        name = item["path"]
+        if "origin" in item:
+            root = self.origins.get(item["origin"])
+        else:
+            root = self.library if item.get("external") else self.sources
+        if not root or not name or Path(name).anchor:
+            return None
+        path = (root/name).resolve()
+        return path if path.is_relative_to(root.resolve()) else None
+
+    def available(self, item):
+        try:
+            path = self.file_path(item)
+            return path is not None and path.is_file() and fingerprint(path)==item["stamp"]
+        except OSError:
+            return False
+
+    def pick(self, origin, target="", expected=None):
+        root = self.origins[origin]
+        if root.is_dir():
+            files = [(p.relative_to(root.parent).as_posix(),p) for p in root.rglob("*")
+                     if p.suffix.lower() in IMAGE_TYPES and p.is_file() and p.resolve().is_relative_to(root)]
+            files.sort(key=lambda item:natural(item[0]))
+        else:
+            files = [(root.name,root)] if root.is_file() and root.suffix.lower() in IMAGE_TYPES | {".pdf",".mobi"} else []
+        if not files:
+            raise HTTPException(422,"请选择 PDF、图像型 MOBI、图片或包含图片的文件夹")
+        return self.register(files, origin=origin, target=target, expected=expected)
+
+    def register(self, files, *, reference=False, origin="", target="", expected=None, staged=False):
         paths = [f[1] for f in files]
         volumes = {".pdf":"pdf", ".mobi":"mobi"}
         kind = volumes.get(paths[0].suffix.lower(), "images")
@@ -176,49 +216,95 @@ class Library:
                 raise ValueError("empty")
         except Exception as exc:
             raise HTTPException(422,"文件损坏、已加密或格式暂不支持") from exc
-        detail = [dict(name=name, path=str(p.resolve()), stamp=fingerprint(p)) for name,p in files]
-        if kind=="mobi":
-            detail[0]["records"] = records
-        ident = hashlib.sha256(''.join(digest(p) for p in paths).encode()).hexdigest()
-        name = Path(files[0][0]).stem
-        if len(files)>1:
-            name = Path(files[0][0]).parent.name or f"{name} 等 {count} 张"
+        # Staged files are named by the digest computed while streaming them.
+        ident = hashlib.sha256(''.join(p.stem if staged else digest(p) for p in paths).encode()).hexdigest()
         with self.store.transaction(True) as db:
-            row = db.execute("SELECT id,files FROM book WHERE digest=?", (ident,)).fetchone()
-            if row:
-                # Opening an existing volume for comparison should keep its working source.
-                if not reference or not all(Path(f["path"]).is_file() and
-                        fingerprint(Path(f["path"])) == f["stamp"] for f in json.loads(row[1])):
-                    db.execute("UPDATE book SET files=? WHERE id=?", (json.dumps(detail),row[0]))
-                return {"id":row[0], "reused":True}
+            if not target:
+                row = db.execute("SELECT id FROM book WHERE digest=?", (ident,)).fetchone()
+                if row:
+                    target = row[0]
+                    current, _, expected, _ = books.get(db,target)
+                    if all(self.available(f) for f in current):
+                        return {"id":target, "reused":True}
+            if target:
+                books.check_source(db,target,expected,ident)
+            if staged:
+                files = [(name,self.commit_file(path)) for name,path in files]
+            detail = self.describe(files,origin)
+            if kind=="mobi":
+                detail[0]["records"] = records
+            if target:
+                db.execute("UPDATE book SET files=? WHERE id=?", (json.dumps(detail),target))
+                db.execute("""INSERT INTO book_info(id,revision) VALUES (?,1)
+                              ON CONFLICT(id) DO UPDATE SET revision=revision+1""",(target,))
+                return dict(id=target,reused=True)
+            name = Path(files[0][0]).stem
+            if len(files)>1:
+                name = Path(files[0][0]).parent.name or f"{name} 等 {count} 张"
             bid=key()
             db.execute("INSERT INTO book VALUES (?,?,?,?,?,?)",
                        (bid,name,kind,json.dumps(detail),count,ident))
             return {"id":bid,"reused":False}
 
+    def describe(self, files, origin):
+        detail = [dict(name=name, path=str(p.resolve()), stamp=fingerprint(p)) for name,p in files]
+        if self.project:
+            for item in detail:
+                file = Path(item["path"])
+                external = bool(origin) or not file.is_relative_to(self.sources.resolve())
+                if origin:
+                    root = self.origins[origin]
+                    item["origin"] = origin
+                else:
+                    root = self.library if external else self.sources
+                if not root or not file.is_relative_to(root.resolve()):
+                    raise HTTPException(422,"原件不属于本项目书库")
+                item.update(path=file.relative_to(root.resolve()).as_posix(),external=external)
+        return detail
+
+    def commit_file(self, staged):
+        dest = self.sources/staged.name
+        if not dest.exists():
+            staged.replace(dest)
+        elif dest.is_symlink() or (staged.exists() and digest(dest)!=staged.stem):
+            raise HTTPException(409,"项目内已有副本异常，请先核对文件")
+        return dest
+
+    @staticmethod
+    def stage_file(folder, name, stream):
+        suffix = Path(name).suffix.lower()
+        if suffix not in IMAGE_TYPES | {".pdf",".mobi"}:
+            raise HTTPException(422, "支持 PDF、图像型 MOBI、JPG、PNG、BMP 和 WebP")
+        temp = Path(folder)/"upload.part"
+        checksum = hashlib.sha256()
+        with temp.open("xb") as out:
+            while block:=stream.read(1024**2):
+                if out.tell()+len(block)>MAX_FILE:
+                    raise HTTPException(413,"单文件请控制在 1 GB 内")
+                checksum.update(block)
+                out.write(block)
+        return name,temp.replace(Path(folder)/(checksum.hexdigest()+suffix))
+
+    def copy_source(self, bid, expected):
+        with self.store.transaction() as db:
+            files, _, rev, _ = books.get(db,bid)
+        self.store.check(rev,expected)
+        if not all(self.available(f) for f in files):
+            raise HTTPException(409,"原件已移动或变化，请先重新定位")
+        with TemporaryDirectory(dir=self.sources) as folder:
+            items = []
+            for f in files:
+                with self.file_path(f).open("rb") as stream:
+                    items.append(self.stage_file(folder,f["name"],stream))
+            return self.register(items,target=bid,expected=expected,staged=True)
+
     def upload(self, files, *, reference=False):
-        items = []
-        for part in sorted(files,key=lambda f:natural(f.filename or "")):
-            name=(part.filename or "").replace("\\","/")
-            suffix=Path(name).suffix.lower()
-            if suffix not in IMAGE_TYPES | {".pdf",".mobi"}:
-                raise HTTPException(422, "支持 PDF、图像型 MOBI、JPG、PNG、BMP 和 WebP")
-            temp=self.sources/(key()+".part")
-            try:
-                with temp.open("xb") as out:
-                    while block:=part.file.read(1024**2):
-                        if out.tell()+len(block)>MAX_FILE:
-                            raise HTTPException(413,"单文件请控制在 1 GB 内")
-                        out.write(block)
-                path=self.sources/(digest(temp)+suffix)
-                if not path.exists():
-                    temp.replace(path)
-                items.append((name,path))
-            finally:
-                temp.unlink(missing_ok=True)
-        if not items:
+        if not files:
             raise HTTPException(422,"没有可用图片")
-        return self.register(items, reference=reference)
+        with TemporaryDirectory(dir=self.sources) as folder:
+            items = [self.stage_file(folder,(part.filename or "").replace("\\","/"),part.file)
+                     for part in sorted(files,key=lambda f:natural(f.filename or ""))]
+            return self.register(items,reference=reference,staged=True)
 
     def book(self,bid,n):
         with self.store.transaction() as db:
@@ -232,8 +318,8 @@ class Library:
         output=self.cache/f"{bid}-{n}.png"
         if output.exists():
             return output
-        original=Path(item["path"])
-        if not original.is_file() or fingerprint(original)!=item["stamp"]:
+        original=self.file_path(item)
+        if not self.available(item):
             raise HTTPException(409,"原件已移动或变化，请重新导入核对")
         tmp=self.cache/(key()+".png")
         try:
@@ -262,8 +348,10 @@ class Library:
             raise HTTPException(503,"未配置分格工具，仍可手动框选")
         python=self.extractor/("mangaetc/Scripts/python.exe" if os.name=="nt" else "mangaetc/bin/python")
         try:
+            with self.store.transaction() as db:
+                direction = json.loads(books.get(db,bid)[3] or "{}").get("direction","")
             with EXTRACT_LOCK:
-                result=subprocess.run([str(python),"-B",str(Path(__file__).with_name("extract_worker.py")),str(path.resolve())],
+                result=subprocess.run([str(python),"-B",str(Path(__file__).with_name("extract_worker.py")),str(path.resolve()),direction],
                     cwd=self.extractor, capture_output=True, check=True, timeout=100,
                     creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
             boxes=[Box(id=key(),x=x,y=y,r=r,b=b) for x,y,r,b in json.loads(result.stdout.splitlines()[-1])]
@@ -272,14 +360,14 @@ class Library:
             raise HTTPException(503,"自动分格失败，请检查工具环境或手工修正") from exc
 
     def state(self,bid,n):
-        self.book(bid,n)
+        _, item = self.book(bid,n)
         with self.store.transaction() as db:
             history=[dict(revision=r,status=s,boxes=json.loads(b)) for r,s,b in db.execute(
                 """SELECT revision,status,boxes FROM page_edit
                    WHERE book=? AND page=? ORDER BY revision DESC""",(bid,n))]
             statuses=dict(db.execute("""SELECT page,status FROM page_edit WHERE book=?
                      ORDER BY revision""",(bid,)))
-        return dict(history=history,statuses=statuses)
+        return dict(history=history,statuses=statuses,missing=not self.available(item))
 
     @staticmethod
     def latest(db,bid,n):
@@ -344,6 +432,8 @@ class Library:
                           panel=box.model_dump(),region=f"第 {order:02} 格")
                 focus=json.dumps(dict(x=50,y=50,mode="cover"))
                 if body.replace:
+                    if not any(s["id"]==sid for s in layout["shots"]):
+                        raise HTTPException(404,"找不到目标镜头")
                     old=db.execute("SELECT content,focus FROM shot WHERE id=? AND scene=?",(sid,scene)).fetchone()
                     if not old:
                         raise HTTPException(404,"找不到目标镜头")
@@ -364,7 +454,7 @@ class Library:
             row=db.execute("SELECT content FROM shot WHERE id=?",(sid,)).fetchone()
         if row:
             card=json.loads(row[0])
-            if card.get("crop"):
+            if re.fullmatch(r"[a-f0-9]{64}",card.get("crop","")):
                 return self.crops/(card["crop"]+".png")
         page=re.fullmatch(r"([a-f0-9]{32})-([0-9]{1,7})",sid)
         if page:
@@ -372,49 +462,61 @@ class Library:
         return None
 
 
-def routes(lib):
-    router=APIRouter(prefix="/api")
+def routes(resolve):
+    router=APIRouter()
 
     @router.get("/library")
-    def index():
+    def index(lib=Depends(resolve)):
         with lib.store.transaction() as db:
-            books=[dict(id=k,title=t,pages=p,kind=f) for k,t,p,f in db.execute(
-                "SELECT id,title,pages,kind FROM book ORDER BY rowid DESC")]
+            volumes=books.listing(db)
             scenes=scene_list(db)
-        return dict(books=books,scenes=scenes,catalog=list(lib.catalog()))
+            preview=comparison.preview_pages(db)
+        return dict(books=volumes,scenes=scenes,preview=preview,catalog=list(lib.catalog()))
 
     @router.patch("/scenes/{scene}/name")
-    def set_name(scene: str, body: Rename):
+    def set_name(scene: str, body: Rename, lib=Depends(resolve)):
         return rename(lib.store, scene, body)
 
     @router.post("/books/local")
-    def local(name:str, reference:bool=False):
+    def local(name:str, reference:bool=False, lib=Depends(resolve)):
         p=lib.catalog().get(name)
         if not p:
             raise HTTPException(404,"请从书库列表选择卷册")
         return lib.register([(name,p)], reference=reference)
 
     @router.post("/books")
-    def upload(files:list[UploadFile], reference:bool=False):
+    def upload(files:list[UploadFile], reference:bool=False, lib=Depends(resolve)):
         return lib.upload(files, reference=reference)
 
+    @router.patch("/books/{bid}")
+    def update(bid:str, body:books.Update, lib=Depends(resolve)):
+        return books.update(lib.store,bid,body)
+
+    @router.get("/books/{bid}/source")
+    def source(bid:str, lib=Depends(resolve)):
+        return books.source(lib,bid)
+
+    @router.post("/books/{bid}/copy")
+    def copy(bid:str, expected:int, lib=Depends(resolve)):
+        return lib.copy_source(bid,expected)
+
     @router.get("/books/{bid}/{n}")
-    def state(bid:str,n:int):
+    def state(bid:str,n:int, lib=Depends(resolve)):
         return lib.state(bid,n)
 
     @router.get("/books/{bid}/{n}/image")
-    def image(bid:str,n:int):
+    def image(bid:str,n:int, lib=Depends(resolve)):
         return FileResponse(lib.render(bid,n))
 
     @router.post("/books/{bid}/{n}/detect")
-    def detect(bid:str,n:int):
+    def detect(bid:str,n:int, lib=Depends(resolve)):
         return lib.detect(bid,n)
 
     @router.put("/books/{bid}/{n}")
-    def save(bid:str,n:int,edit:PageEdit):
+    def save(bid:str,n:int,edit:PageEdit, lib=Depends(resolve)):
         return lib.save(bid,n,edit)
 
     @router.post("/books/{bid}/{n}/shots")
-    def shots(bid:str,n:int,body:Transfer):
+    def shots(bid:str,n:int,body:Transfer, lib=Depends(resolve)):
         return lib.transfer(bid,n,body)
     return router

@@ -5,7 +5,7 @@ import {test,expect} from '@playwright/test'
 test('draft survives comparison, explicit pairs, bookmark and shot pinning',async({page})=>{
   const errors:string[]=[]
   page.on('pageerror',e=>errors.push(e.message))
-  await page.goto('/')
+  await page.goto('/?project='+process.env.STUDIO_TEST_DEMO)
   const click=(name:string)=>page.getByRole('button',{name,exact:true}).click({timeout:8000})
   const dialog=page.getByRole('dialog',{name:'对照阅读'})
   const left=dialog.getByLabel('原作页码'), right=dialog.getByLabel('参考页码')
@@ -105,7 +105,7 @@ test('draft survives comparison, explicit pairs, bookmark and shot pinning',asyn
 })
 
 test('import files and a directory inside reference pane, see links across books',async({page},info)=>{
-  await page.goto('/')
+  await page.goto('/?project='+process.env.STUDIO_TEST_DEMO)
   const click=(name:string)=>page.getByRole('button',{name,exact:true}).click({timeout:8000})
   await click('漫画分格')
   const bytes=Buffer.from(await page.evaluate(()=>document.createElement('canvas').toDataURL().split(',')[1]),'base64')
@@ -155,7 +155,7 @@ test('import files and a directory inside reference pane, see links across books
 })
 
 test('new session does not choose a production book or a reference',async({page})=>{
-  await page.goto('/')
+  await page.goto('/?project='+process.env.STUDIO_TEST_DEMO)
   await page.getByRole('button',{name:'漫画分格'}).click()
   await expect(page.getByRole('button',{name:'＋ PDF、MOBI 或图片'})).toBeEnabled()
   await expect(page.getByText('打开一卷漫画',{exact:true})).toBeVisible()
@@ -170,7 +170,7 @@ test('new session does not choose a production book or a reference',async({page}
 test('optional local PDF and image MOBI comparison',async({page})=>{
   test.skip(!process.env.PH_TEST_LOCAL||!process.env.PH_TEST_MOBI,'Requires both local editions')
   test.setTimeout(110000)
-  await page.goto('/')
+  await page.goto('/?project='+process.env.STUDIO_TEST_DEMO)
   const click=(name:string)=>page.getByRole('button',{name,exact:true}).click({timeout:30000})
   await click('漫画分格')
   await page.getByLabel('本机原卷').selectOption(process.env.PH_TEST_LOCAL!)

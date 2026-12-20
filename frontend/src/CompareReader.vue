@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import {computed,nextTick,onMounted,ref} from 'vue'
 import {request,number} from './layout'
+import {apiRoot} from './projects'
 import PageView from './PageView.vue'
 import Still from './Still.vue'
 
 import BookPicker from './BookPicker.vue'
-import {importBook,takeFiles,type Book} from './books'
+import {importBook,pickBook,takeFiles,type Book} from './books'
 type Position={id:string,book:string,page:number}
 type Pair={owner:string,page:number,reference:string,target:number,category:string,note:string}
 type Mark={id:string,reference:string,target:number,label:string,note:string,zoom:number,x:number,y:number}
@@ -23,15 +24,16 @@ const modes=['自由翻阅','同步翻页','固定参考页'] as const
 const mode=ref<typeof modes[number]>('自由翻阅')
 const fixed=computed(()=>mode.value==='固定参考页')
 const find=(id:string)=>books.value.find(b=>b.id===id)
-const main=computed(()=>owner.value==='sample'?{title:'示例原页',pages:36}:find(owner.value))
+const preview=ref<number[]>([])
+const main=computed(()=>owner.value==='sample'?{title:'示例原页',pages:preview.value.at(-1)||page.value}:find(owner.value))
 const refBook=computed(()=>find(reference.value))
-const src=(id:string,n:number)=>!n?'':id==='sample'?'/api/media/p'+n:'/api/books/'+id+'/'+n+'/image'
+const src=(id:string,n:number)=>!n?'':id==='sample'?apiRoot+'media/p'+n:apiRoot+'books/'+id+'/'+n+'/image'
 const links=computed(()=>reading.value.pairs.filter(p=>p.owner===owner.value&&p.page===page.value))
 const current=computed(()=>links.value.find(p=>p.reference===reference.value&&p.target===target.value))
 const drawer=ref<'links'|'marks'|''>('')
 const editor=ref<HTMLDialogElement>(),draft=ref<Pair>(),editing=ref(false)
 const notice=ref(''),saveError=ref('')
-const mainMin=computed(()=>owner.value==='sample'?34:1)
+const mainMin=computed(()=>owner.value==='sample'?(preview.value[0]||page.value):1)
 function changeMode(m:typeof modes[number]){
   mode.value=m
   notice.value=''
@@ -71,7 +73,7 @@ async function work(action:()=>Promise<void>){
 }
 async function loadBooks(){
   const data=await request('library')
-  books.value=data.books;catalog.value=data.catalog
+  books.value=data.books;catalog.value=data.catalog;preview.value=data.preview
 }
 function choose(id:string,n=1){
   changeMode('自由翻阅')
@@ -84,9 +86,12 @@ function choose(id:string,n=1){
 function openBook(source:string|File[],asMain=false){
   work(async()=>{
     let id:string
-    if(typeof source==='string'&&!source.startsWith('local:'))id=source
+    if(typeof source==='string'&&!source.includes(':'))id=source
     else{
-      const result=await importBook(typeof source==='string'?source.slice(6):source,true)
+      const result=typeof source==='string'&&source.startsWith('pick:')
+        ?await pickBook(source==='pick:folder')
+        :await importBook(typeof source==='string'?source.slice(6):source,true)
+      if(!result)return
       await loadBooks()
       id=result.id
     }
@@ -171,17 +176,17 @@ onMounted(()=>{
   </div>
   <div v-if="error" role="alert">{{error}}</div>
   <div class="pages" :class="{rightOnly:showRight}">
-    <PageView side="原作" :page="page" :min="mainMin" :total="main?.pages||0"
+    <PageView side="原作" :rtl="find(owner)?.direction==='rtl'" :page="page" :min="mainMin" :total="main?.pages||0"
       :src="src(owner,page)" :locked="busy" @go="navigate" @ready="leftReady=$event">
       <BookPicker aria-label="原作卷册" :books="books" :catalog="catalog" :value="owner"
         :disabled="busy" @choose="openBook($event,true)"/>
       <small>第 {{page}} 页</small>
       <button v-if="owner!==mainId||page!==startPage" :disabled="busy" @click="shot=shotIndex??0;changeMain(mainId,startPage)">回到原页</button>
     </PageView>
-    <PageView side="参考" :page="target" :min="1" :total="refBook?.pages||0" ref="right"
+    <PageView side="参考" :rtl="refBook?.direction==='rtl'" :page="target" :min="1" :total="refBook?.pages||0" ref="right"
       :src="src(reference,target)" :locked="busy||fixed" @go="navigate($event,true)" @ready="rightReady=$event">
       <BookPicker aria-label="参考卷册" :books="books" :catalog="catalog" :value="reference"
-        :disabled="busy||fixed||(!books.length&&!catalog.length)" @choose="openBook($event)"/>
+        :disabled="busy||fixed" @choose="openBook($event)"/>
       <small v-if="target">第 {{target}} 页</small>
       <button v-if="fixed" @click="changeMode('自由翻阅')">解除固定</button>
       <template v-else-if="reference">

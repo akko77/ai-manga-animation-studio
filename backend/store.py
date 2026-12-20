@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import HTTPException
+
+from .demo import seed
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -47,15 +49,6 @@ class Thumbnail(StrictModel):
     y: float = Field(ge=0, le=100)
 
 
-def sample():
-    cards = []
-    for n in range(1, 12):
-        cards.append(dict(id=f"S{n:02}", source=f"S{4 if n == 5 else n:02}.jpg",
-                          page=34 if n < 7 else 35 if n < 11 else 36,
-                          region={4:"上方分格", 5:"下方分格"}.get(n, "全图")))
-    return cards
-
-
 def members(layout, gid):
     return [s["id"] for s in layout["shots"] if s["groupId"] == gid]
 
@@ -83,11 +76,15 @@ def validate(old, new):
 
 
 class Studio:
-    def __init__(self, path: Path, cards=None):
+    def __init__(self, path: Path, cards=None, *, demo=False):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.transaction(write=True) as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
+            # Empty sid marks a whole scene. Media and shot content stay in place.
+            db.execute("""CREATE TABLE IF NOT EXISTS recycle(
+                       scene TEXT REFERENCES scene(id), sid TEXT NOT NULL, position TEXT,
+                       PRIMARY KEY(scene,sid))""")
             if version in (1, 2, 3, 4):
                 return
             if version != 0:
@@ -100,17 +97,9 @@ class Studio:
                         undo INTEGER, PRIMARY KEY(scene, op))""")
             db.execute("""CREATE TABLE snapshot(id INTEGER PRIMARY KEY, scene TEXT REFERENCES scene(id),
                         revision INTEGER, body TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP)""")
-            seed = cards if cards is not None else sample()
-            groups = [] if cards is not None else [Group(id=k).model_dump() for k in "ABC"]
-            rows = [dict(id=c["id"], groupId="AAABBBCCCCC"[i] if groups else None)
-                    for i, c in enumerate(seed)]
-            db.execute("INSERT INTO scene VALUES ('noise',0,?)",
-                       (json.dumps(dict(shots=rows, groups=groups)),))
-            for card in seed:
-                y = {"上方分格": 0, "下方分格": 100}.get(card.get("region"), 50)
-                db.execute("INSERT INTO shot VALUES (?, 'noise', ?, ?, 0)",
-                           (card["id"], json.dumps(card), json.dumps(dict(mode="cover", x=50, y=y))))
             db.execute("PRAGMA user_version=1")
+            if demo or cards is not None:
+                seed(db,cards)
 
     @contextmanager
     def transaction(self, write=False):
@@ -120,10 +109,13 @@ class Studio:
             yield db
 
     @staticmethod
-    def current(db, scene):
+    def current(db, scene, *, include_deleted=False):
         row = db.execute("SELECT revision,body FROM scene WHERE id=?", (scene,)).fetchone()
         if not row:
             raise HTTPException(404, "场景不存在")
+        if not include_deleted and db.execute(
+                "SELECT 1 FROM recycle WHERE scene=? AND sid=''", (scene,)).fetchone():
+            raise HTTPException(409, "场景已移入回收站，请重新加载")
         return row[0], json.loads(row[1])
 
     @staticmethod
@@ -136,7 +128,8 @@ class Studio:
             revision, body = self.current(db, scene)
             cards = []
             for sid, content, focus, rev in db.execute(
-                    "SELECT id,content,focus,revision FROM shot WHERE scene=?", (scene,)):
+                    """SELECT id,content,focus,revision FROM shot s WHERE scene=?
+                       AND NOT EXISTS (SELECT 1 FROM recycle WHERE scene=s.scene AND sid=s.id)""", (scene,)):
                 cards.append(dict(**json.loads(content), focus=json.loads(focus),
                                   focusRevision=rev, sourceLinkId=sid))
             last = db.execute("SELECT op FROM history WHERE scene=? AND revision=? AND undo=0",
@@ -180,7 +173,8 @@ class Studio:
 
     def focus(self, sid, data: Thumbnail):
         with self.transaction(write=True) as db:
-            row = db.execute("SELECT revision FROM shot WHERE id=?", (sid,)).fetchone()
+            row = db.execute("""SELECT revision FROM shot s WHERE id=? AND NOT EXISTS
+                             (SELECT 1 FROM recycle WHERE scene=s.scene AND sid IN ('',s.id))""", (sid,)).fetchone()
             if not row or data.sourceLinkId != sid:
                 raise HTTPException(404, "镜头来源不存在")
             self.check(row[0], data.expectedRevision)

@@ -3,7 +3,7 @@ import {test,expect} from '@playwright/test'
 test('image import, corrections, history and handoff',async({page})=>{
   const errors:string[]=[]
   page.on('pageerror',e=>errors.push(e.message))
-  await page.goto('/')
+  await page.goto('/?project='+process.env.STUDIO_TEST_DEMO)
   const click=(name:string)=>page.getByRole('button',{name,exact:true}).click()
   await click('漫画分格')
   const b64=await page.evaluate(()=>{
@@ -48,10 +48,10 @@ test('image import, corrections, history and handoff',async({page})=>{
   await click('保存本页')
   await expect(page.locator('.inspector')).toContainText('v2')
   await page.getByLabel('历史版本').selectOption('1')
-  await click('采用为草稿')
+  await click('采用历史版本')
   await expect(panel).toHaveCount(2)
-  await click('全选')
-  await click('新建场景并加入')
+  await click('01')
+  await click('新建场景并加入 2 格')
   await expect(page.locator('.rail article')).toHaveCount(2)
   await expect(page.locator('.stage img')).toBeVisible()
   await page.reload()
@@ -70,7 +70,7 @@ test('image import, corrections, history and handoff',async({page})=>{
 test('optional local PDF and real extractor',async({page})=>{
   test.skip(!process.env.PH_TEST_LOCAL,'Local sample only')
   test.setTimeout(95000)
-  await page.goto('/')
+  await page.goto('/?project='+process.env.STUDIO_TEST_DEMO)
   const click=(name:string)=>page.getByRole('button',{name,exact:true}).click({timeout:15000})
   await click('漫画分格')
   await page.getByLabel('本机原卷').selectOption(process.env.PH_TEST_LOCAL!)
@@ -80,7 +80,7 @@ test('optional local PDF and real extractor',async({page})=>{
   await click('跳页')
   await expect(page.locator('.inspector')).toContainText('第 34 页')
   await click('自动分格')
-  await click('采用为草稿')
+  await expect(page.locator('.region').first()).toBeVisible({timeout:18000})
   const count=await page.locator('.region').count()
   expect(count).toBeGreaterThan(1)
   await click('01')

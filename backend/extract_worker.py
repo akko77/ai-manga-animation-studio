@@ -20,6 +20,12 @@ for crop in generate_panel_blocks(image, fallback=True, split_joint_panels=True)
     dx = offset // image.strides[1]
     h, w = crop.shape[:2]
     regions.append([dx / width, dy / height, (dx+w) / width, (dy+h) / height])
+if sys.argv[2:3] == ["ltr"]:
+    from image_processing.panel import reading_order_indices
+    # Mirror only the horizontal sort key, never the image or crop coordinates.
+    order = reading_order_indices([(-x*width, y*height, (r-x)*width, (b-y)*height)
+                                   for x,y,r,b in regions])
+    regions = [regions[i] for i in order]
 if not regions and not is_blank_page(image):
     regions.append([0, 0, 1, 1])
 print(json.dumps(regions))

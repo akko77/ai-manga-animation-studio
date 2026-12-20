@@ -53,7 +53,7 @@ def test_image_catalog_and_import(tmp_path):
 
 def test_upgrade_and_reading_boundaries(tmp_path):
     path = tmp_path/"test.db"
-    store = Studio(path)
+    store = Studio(path,demo=True)
     lib = Library(store)
     book = lib.upload([UploadFile(io.BytesIO(scanned_book()),filename="book.mobi")])["id"]
     with store.transaction(True) as db:

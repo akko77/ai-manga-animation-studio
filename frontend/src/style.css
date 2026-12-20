@@ -33,9 +33,11 @@ img,.missing{width:100%;display:block}.missing{display:grid;place-content:center
 .group small{flex-shrink:0}.current{background:#e8f4ee;border-color:#67a398;color:var(--teal)}
 .boundary{justify-content:center;gap:14px}.boundary button{padding:1px 12px}
 .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:18px 0 12px;border-top:1px solid var(--line);padding-top:17px}
-dialog{width:min(430px,95vw);border:none;border-radius:12px;color:inherit;padding:22px}
+dialog{overflow-wrap:anywhere;width:min(430px,95vw);border:none;border-radius:12px;color:inherit;padding:22px}
 dialog::backdrop{background:#1a343aac}form,label{display:grid;gap:8px}form{gap:15px}input[type=range]{accent-color:var(--teal)}
 .focus{touch-action:none;cursor:crosshair;background:#eee}.focus>*{aspect-ratio:1.65}
 [role=alert]{background:#fff1da;color:#934316;border-radius:7px;padding:12px;margin-bottom:8px}
 @media(max-width:1050px){.workspace{grid-template-columns:2fr 3fr}aside{grid-column:1/-1}}
 @media(max-width:690px){.workspace{display:flex;flex-direction:column}.original{order:3}.box{padding:12px}header strong{font-size:17px}}
+button.danger{color:#9e382d}
+button.danger:hover:not(:disabled){background:#fff3ed;border-color:#ce9e97}

@@ -23,11 +23,11 @@ def version(n=0,**kwargs):
 
 @pytest.fixture
 def lib(tmp_path):
-    return Library(Studio(tmp_path/"test.db"))
+    return Library(Studio(tmp_path/"test.db",demo=True))
 
 
 def test_migrate(tmp_path):
-    store=Studio(tmp_path/"test.db")
+    store=Studio(tmp_path/"test.db",demo=True)
     store.snapshot("noise",0)
     initial=store.read("noise")
     Library(store)

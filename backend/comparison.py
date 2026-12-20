@@ -1,7 +1,7 @@
 """Reading-only relationships. No dependency on shot selection or panel edits."""
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException
+from fastapi import Depends, APIRouter, HTTPException
 from pydantic import Field
 
 from .store import StrictModel
@@ -41,10 +41,15 @@ def check_page(db, book, page):
         raise HTTPException(404, "未找到对应卷页")
 
 
+def preview_pages(db):
+    return [p for p, in db.execute("""SELECT DISTINCT json_extract(content,'$.page') FROM shot
+            WHERE json_extract(content,'$.book') IS NULL ORDER BY 1""") if isinstance(p,int)]
+
+
 def link(store, pair):
     with store.transaction(True) as db:
         if pair.owner == "sample":
-            if pair.page not in (34,35,36):
+            if pair.page not in preview_pages(db):
                 raise HTTPException(404, "示例页不可用")
         else:
             check_page(db,pair.owner,pair.page)
@@ -81,25 +86,29 @@ def list_reading(store):
         return dict(pairs=pairs,marks=marks)
 
 
-def routes(store):
-    router=APIRouter(prefix="/api/reading")
+def routes(resolve):
+    router=APIRouter(prefix="/reading")
 
     @router.get("")
-    def index():
+    def index(lib=Depends(resolve)):
+        store=lib.store
         return list_reading(store)
 
     @router.put("/pair")
-    def update(body:Pair):
+    def update(body:Pair, lib=Depends(resolve)):
+        store=lib.store
         link(store,body)
         return list_reading(store)
 
     @router.post("/marks")
-    def add(body:Mark):
+    def add(body:Mark, lib=Depends(resolve)):
+        store=lib.store
         save_mark(store,body)
         return list_reading(store)
 
     @router.delete("/marks/{uid}")
-    def remove(uid:str):
+    def remove(uid:str, lib=Depends(resolve)):
+        store=lib.store
         with store.transaction(True) as db:
             db.execute("DELETE FROM reading_bookmark WHERE id=?",(uid,))
         return list_reading(store)

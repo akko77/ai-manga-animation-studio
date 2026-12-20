@@ -3,7 +3,7 @@ import {expect,test} from '@playwright/test'
 test('board: navigate, commit, undo, move, join, lock and restore', async ({page})=>{
   const errors:string[]=[]
   page.on('pageerror',e=>errors.push(e.message))
-  await page.goto('/')
+  await page.goto('/?project='+process.env.STUDIO_TEST_DEMO)
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   const card=(n:string)=>page.locator('[data-id="'+n+'"]')
   const selected=page.locator('article.selected')
@@ -13,6 +13,7 @@ test('board: navigate, commit, undo, move, join, lock and restore', async ({page
     await panel.getByText('保存',{exact:true}).click()
     await expect(panel).not.toBeVisible()
   }
+  await card('S04').locator('.thumb').click()
   await expect(selected).toHaveAttribute('data-id','S04')
   await page.waitForLoadState('networkidle')
   await page.screenshot({path:'../tmp/board.png',fullPage:true})
@@ -99,14 +100,14 @@ test('board: navigate, commit, undo, move, join, lock and restore', async ({page
 
 test('empty and single shot layouts',async({page})=>{
   for(const size of [0,1]){
-    await page.route('**/api/scenes/noise/layout',async route=>{
+    await page.route('**/api/p/*/scenes/noise/layout',async route=>{
       const response=await route.fetch()
       const scene=await response.json()
       scene.shots=scene.shots.slice(0,size).map((s:any)=>({...s,groupId:null}))
       scene.groups=[]
       await route.fulfill({json:scene})
     })
-    await page.goto('/')
+    await page.goto('/?project='+process.env.STUDIO_TEST_DEMO)
     await expect(page.getByRole('status')).toContainText('已读取')
     if(size===0) await expect(page.getByText(/暂无镜头/)).toBeVisible()
     else {

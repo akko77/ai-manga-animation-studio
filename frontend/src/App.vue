@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import {ref,computed,onMounted,nextTick} from 'vue'
+import ProjectNav from './ProjectNav.vue'
+import {pref} from './projects'
+import {ref,computed,onMounted,nextTick,watch} from 'vue'
 import {copy,number,rangeOf,makeGroup,merge,isContinuous,movement,request} from './layout'
 import type {Scene,Layout,Focus,Group} from './layout'
 import Still from './Still.vue'
@@ -9,32 +11,38 @@ import SceneTools,{type SceneInfo} from './SceneTools.vue'
 
 const comparing=ref(false)
 const reading=ref(false)
+const restoring=ref(localStorage.getItem(pref('view'))==='reader')
+watch(reading,value=>localStorage.setItem(pref('view'),value?'reader':'board'))
 const scenes=ref<SceneInfo[]>([])
 function renamed(info:SceneInfo){
   scenes.value=scenes.value.map(s=>s.id===info.id?info:s)
   status.value='场景名称已保存'
 }
-const currentScene=ref(localStorage.getItem('ph.scene')||'noise')
-let api='scenes/noise/'
-async function changeScene(id:string,sid?:string){
-  await run(async()=>{
-    const index=await request('library')
-    scenes.value=index.scenes
-    currentScene.value=scenes.value.some(s=>s.id===id)?id:'noise'
-    api='scenes/'+currentScene.value+'/'
-    localStorage.setItem('ph.scene',currentScene.value)
-    if(sid)selected.value=sid
-    side.value='board'
-    reading.value=false
+const currentScene=ref(localStorage.getItem(pref('scene'))||'')
+let api=''
+const title=computed(()=>scenes.value.find(s=>s.id===currentScene.value)?.title||'')
+async function chooseScene(id:string,sid?:string){
+  scenes.value=(await request('library')).scenes
+  currentScene.value=scenes.value.some(s=>s.id===id)?id:scenes.value[0]?.id||''
+  api='scenes/'+currentScene.value+'/'
+  localStorage.setItem(pref('scene'),currentScene.value)
+  if(sid)selected.value=sid
+  side.value='board'
+}
+function changeScene(id:string,sid?:string){
+  return run(async()=>{
+    await chooseScene(id,sid)
+    reading.value=!sid&&(restoring.value||(!currentScene.value&&localStorage.getItem(pref('view'))!=='board'))
   },sid?'分格已加入镜头编排':'已读取本地数据')
 }
-const scene=ref<Scene>({layoutRevision:0,cards:[],groups:[],shots:[],snapshots:[],undoId:null})
+const emptyScene=():Scene=>({layoutRevision:0,cards:[],groups:[],shots:[],snapshots:[],undoId:null})
+const scene=ref<Scene>(emptyScene())
 const shots=computed(()=>scene.value.shots)
 const cards=computed(()=>Object.fromEntries(scene.value.cards.map(c=>[c.id,c])))
 const groups=computed(()=>scene.value.groups.map(g=>({...g,span:rangeOf(scene.value,g.id)}))
   .sort((a,b)=>a.span[0]-b.span[0])
   .map((g,i)=>({...g,label:g.name||'第 '+number(i)+' 组'})))
-const selected=ref(localStorage.getItem('ph.selected')||'S04')
+const selected=ref(localStorage.getItem(pref('selected'))||'')
 const index=computed(()=>shots.value.findIndex(s=>s.id===selected.value))
 const active=computed(()=>cards.value[selected.value])
 const group=computed(()=>groups.value.find(g=>g.id===shots.value[index.value]?.groupId))
@@ -52,7 +60,7 @@ const canSplit=computed(()=>group.value && index.value>group.value.span[0]&&!gro
 const nextGroup=computed(()=>groups.value.find(g=>g.span[0]===(group.value?.span[1]??-2)+1))
 function select(id:string,keyboard=false) {
   selected.value=id
-  localStorage.setItem('ph.selected',id)
+  localStorage.setItem(pref('selected'),id)
   nextTick(()=>{
     const b=strip.value?.querySelector<HTMLElement>('.selected .thumb')
     b?.scrollIntoView({inline:'nearest',block:'nearest'})
@@ -60,9 +68,9 @@ function select(id:string,keyboard=false) {
   })
 }
 async function load(){
-  const data:Scene=await request(api+'layout')
+  const data:Scene=currentScene.value?await request(api+'layout'):emptyScene()
   scene.value=data
-  if(data.shots.length)select(data.shots.some(s=>s.id===selected.value)?selected.value:data.shots[0].id)
+  select(data.shots.some(s=>s.id===selected.value)?selected.value:data.shots[0]?.id||'')
 }
 async function run(work:()=>Promise<unknown>,msg:string){
   if(busy.value)return
@@ -74,6 +82,14 @@ async function run(work:()=>Promise<unknown>,msg:string){
 }
 const reload=()=>changeScene(currentScene.value)
 onMounted(reload)
+function back(){
+  restoring.value=false
+  reading.value=false
+}
+function added(id:string,sid:string){
+  restoring.value=false
+  changeScene(id,sid)
+}
 const op=()=>({operationId:crypto.randomUUID(),expectedRevision:scene.value.layoutRevision})
 function save(layout:Layout,msg='编排已保存'){
   layout.groups=layout.groups.filter(g=>layout.shots.some(s=>s.groupId===g.id))
@@ -197,17 +213,40 @@ function pan(e:PointerEvent){
   const pct=(n:number)=>Math.round(Math.max(0,Math.min(100,n*100)))
   focus.value.x=pct((e.clientX-r.left)/r.width);focus.value.y=pct((e.clientY-r.top)/r.height)
 }
+type Recycled={scene:string,sid:string,title:string,revision:number,source:string|null,count:number}
+const deleting=computed(()=>mode.value==='删除场景'||mode.value==='删除镜头')
+const trash=ref<Recycled[]>([])
+async function showTrash(){
+  if(busy.value)return
+  busy.value=true
+  try{
+    trash.value=await request('recycle')
+    open('回收站')
+  }catch(e){error.value=String(e)}
+  finally{busy.value=false}
+}
+function recycle(item?:Recycled){
+  const id=item?.scene??currentScene.value
+  const sid=item?.sid??(mode.value==='删除镜头'?selected.value:'')
+  const expectedRevision=item?.revision??scene.value.layoutRevision
+  const nearby=shots.value[index.value+1]??shots.value[index.value-1]
+  run(async()=>{
+    await request('scenes/'+id+'/recycle','POST',{sid,expectedRevision,restore:!!item})
+    await chooseScene(id,item?sid:(sid?nearby?.id:undefined))
+  },(sid?'镜头':'场景')+(item?'已恢复':'已移入回收站'))
+}
 function submit(){
-  if(mode.value==='移动镜头')commitMove()
+  if(deleting.value)recycle()
+  else if(mode.value==='移动镜头')commitMove()
   else if(mode.value==='调整缩略图')saveFocus()
   else commitGroup()
 }
 </script>
 <template>
-<Reader v-if="reading" :sceneId="currentScene" :target="active" :revision="scene.layoutRevision"
-  :sceneTitle="scenes.find(s=>s.id===currentScene)?.title||''" @back="reading=false" @added="changeScene"/>
+<Reader v-if="reading" :sceneId="currentScene" :target="active" :resume-view="restoring" :revision="scene.layoutRevision"
+  :sceneTitle="title" @scenes="scenes=$event" @back="back" @added="added"/>
 <template v-else>
-<header><strong>PH <em>STUDIO</em></strong><button :disabled="busy" @click="reading=true">漫画分格</button>
+<header><ProjectNav :busy="busy"/><button :disabled="busy" @click="reading=true">漫画分格</button>
   <button :disabled="busy||!active" @click="comparing=true">对照阅读</button><span>镜头编排</span><i/>
   <small role="status">{{busy?'正在保存…':status}} · v{{scene.layoutRevision}}</small>
   <button id="undo" :disabled="!scene.undoId||busy" @click="undo">↶ 撤销编排</button>
@@ -215,13 +254,17 @@ function submit(){
 </header>
 <main>
   <div v-if="error" role="alert">{{error}}　<button @click="reload">重新加载</button></div>
-  <div class="row"><select aria-label="切换场景" :value="currentScene" :disabled="busy" style="max-width:350px;font-weight:bold" @change="changeScene(($event.target as HTMLSelectElement).value)">
+  <div v-if="currentScene" class="row"><select aria-label="切换场景" :value="currentScene" :disabled="busy" style="max-width:350px;font-weight:bold" @change="changeScene(($event.target as HTMLSelectElement).value)">
     <option v-for="s in scenes" :key="s.id" :value="s.id">{{s.title}}</option>
   </select>
-  <SceneTools :scenes="scenes" :active="currentScene" :busy="busy" @choose="changeScene" @renamed="renamed"/>
+  <SceneTools :scenes="scenes" :active="currentScene" :busy="busy" @choose="changeScene" @renamed="renamed" @remove="open('删除场景')" @trash="showTrash"/>
   <small>{{shots.length}} 镜 · {{groups.length}} 组</small>
     <i/><small>拖动 ⠿ 换序　·　← → 切镜　·　Alt + ← → 移动</small></div>
-  <section class="rail" ref="strip" aria-label="镜头顺序">
+  <div v-else class="box row">
+    <h2>暂无场景</h2><span>从漫画分格新建场景，或从回收站恢复。</span>
+    <button :disabled="busy" @click="showTrash">回收站</button>
+  </div>
+  <section v-if="shots.length" class="rail" ref="strip" aria-label="镜头顺序">
     <article v-for="(s,i) in shots" :key="s.id" :data-id="s.id"
       :class="{selected:s.id===selected,insert:line===i,append:line===shots.length&&i===shots.length-1}"
       @dragover="over($event,i)" @drop.prevent="drop" @dragend="resetDrag">
@@ -235,7 +278,7 @@ function submit(){
       <small :title="groupName(s.groupId)">{{groupName(s.groupId)}}</small>
     </article>
   </section>
-  <div v-if="!shots.length" class="box">暂无镜头。请检查本机场景数据或重新加载。 <button @click="reload">重新加载</button></div>
+  <div v-if="currentScene&&!shots.length" class="box">暂无镜头。可以从漫画分格追加，或从回收站恢复。 <button :disabled="busy" @click="showTrash">回收站</button></div>
   <div v-else-if="active" class="workspace">
     <section class="box original">
       <div class="row"><h2>原作上下文</h2><i/><small>P.{{active.page}}</small>
@@ -251,6 +294,7 @@ function submit(){
         <button id="right" :disabled="busy||index===shots.length-1" @click="move(index+1)">右移 →</button>
         <button :disabled="busy" @click="move(index,true)">移至…</button>
         <button :disabled="busy" @click="focus={...active.focus};open('调整缩略图')">调整缩略图</button>
+        <button class="danger" :disabled="busy||group?.locked" :title="group?.locked?'请先解锁组界':''" @click="open('删除镜头')">删除镜头</button>
       </div>
       <div class="detail"><small>所在动作组</small><h2>{{group?.label??'未分组'}} {{group?.locked?' · 已锁定':''}}</h2>
         <p>{{group?.note||'可以为动作组记录前一镜的收尾姿势、下一镜的起始动作。'}}</p></div>
@@ -289,11 +333,31 @@ function submit(){
     </aside>
   </div>
 </main>
-<dialog ref="dialog" aria-label="编辑编排">
-  <form @submit.prevent="submit">
-    <h2>{{mode}} · {{selected}}</h2>
+<dialog ref="dialog" :aria-label="mode==='回收站'?mode:'编辑编排'">
+  <template v-if="mode==='回收站'">
+    <div class="row"><h2>回收站</h2><i/><button :disabled="busy" @click="dialog?.close()">关闭</button></div>
     <div v-if="error" role="alert">{{error}}</div>
-    <template v-if="mode==='移动镜头'">
+    <p v-if="!trash.length">回收站为空。</p>
+    <template v-else>
+      <small>恢复场景后，可再找回其中单独删除的镜头。</small>
+      <div v-for="item in trash" :key="item.scene+':'+item.sid" class="detail">
+        <strong>{{item.title}}</strong>
+        <p v-if="item.sid">{{item.source}} · {{item.sid}}</p>
+        <div class="row"><small>{{item.sid?'单个镜头':item.count+' 个镜头'}}</small><i/>
+          <button :disabled="busy" @click="recycle(item)">{{item.sid?'恢复镜头':'恢复场景'}}</button>
+        </div>
+      </div>
+    </template>
+  </template>
+  <form v-else @submit.prevent="submit">
+    <h2>{{mode}}<template v-if="!deleting"> · {{selected}}</template></h2>
+    <div v-if="error" role="alert">{{error}}</div>
+    <template v-if="deleting">
+      <p v-if="mode==='删除场景'">将「{{title}}」移入回收站？包含 {{shots.length}} 个镜头、{{groups.length}} 个动作组。</p>
+      <p v-else-if="active">将「{{shotTitle(index)}}」移入回收站？<br>{{active.source}}</p>
+      <small>原漫画、分格和快照都会保留。可从回收站恢复。</small>
+    </template>
+    <template v-else-if="mode==='移动镜头'">
       <label>移动后顺序<select :value="target" @change="changeTarget(Number(($event.target as HTMLSelectElement).value))">
         <option v-for="(_,i) in shots" :key="i" :value="i">第 {{number(i)}} 镜</option></select></label>
       <label>移入<select v-model="gid"><option v-for="id in moveOptions" :key="id??'null'" :value="id">{{groupName(id)}}</option></select></label>
@@ -320,7 +384,8 @@ function submit(){
       <label v-if="mode==='编辑动作组'">衔接备注（选填）<textarea v-model="note" rows="4" maxlength="3000"></textarea></label>
     </template>
     <div class="row"><i/><button type="button" @click="dialog?.close();error=''">取消</button>
-      <button class="solid" type="submit" :disabled="busy">保存</button></div>
+      <button v-if="deleting" class="danger" type="submit" :disabled="busy">确认删除</button>
+      <button v-else class="solid" type="submit" :disabled="busy">保存</button></div>
   </form>
 </dialog>
 <CompareReader v-if="comparing && active" :main-id="active.book||'sample'" :start-page="active.page"

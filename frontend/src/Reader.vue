@@ -1,17 +1,32 @@
 <script setup lang="ts">
 import {computed, onMounted, onBeforeUnmount, ref, nextTick} from 'vue'
 import {request,number,type Card} from './layout'
+import ProjectNav from './ProjectNav.vue'
+import {apiRoot,pref,session} from './projects'
 import CompareReader from './CompareReader.vue'
-import {importBook,takeFiles,type Book} from './books'
+import BookSettings from './BookSettings.vue'
+import PageTurn from './PageTurn.vue'
+import type {SceneInfo} from './SceneTools.vue'
+import {description,importBook,pickBook,takeFiles,type Book} from './books'
 const comparing=ref(false)
 
 type Box={id:string,x:number,y:number,r:number,b:number}
 type Status='pending'|'fix'|'done'
 type Version={revision:number,status:Status,boxes:Box[]}
-const props=defineProps<{sceneId:string,sceneTitle:string,target?:Card,revision:number}>()
-const emit=defineEmits<{back:[],added:[scene:string,id:string]}>()
+const props=defineProps<{sceneId:string,sceneTitle:string,resumeView?:boolean,target?:Card,revision:number}>()
+const emit=defineEmits<{scenes:[items:SceneInfo[]],back:[],added:[scene:string,id:string]}>()
 const books=ref<Book[]>([]),catalog=ref<string[]>([]),source=ref('')
 const book=ref<Book>(),page=ref(1),jump=ref(1),loading=ref(false),notice=ref(''),error=ref('')
+const settings=ref(false),query=ref(''),missing=ref(false),retry=ref(0)
+const rtl=computed(()=>book.value?.direction==='rtl')
+const filtered=computed(()=>{
+  const terms=query.value.toLowerCase().trim().split(/\s+/)
+  return books.value.filter(b=>{
+    const direction=b.direction==='rtl'?'从右往左':b.direction==='ltr'?'从左往右':''
+    const text=[b.title,description(b),b.tags,b.kind,direction].join(' ').toLowerCase()
+    return terms.every(t=>text.includes(t))
+  })
+})
 const files=ref<HTMLInputElement>(),folder=ref<HTMLInputElement>()
 const boxes=ref<Box[]>([]),selected=ref<string[]>([]),versions=ref<Version[]>([])
 const states=ref<Record<number,Status>>({}),status=ref<Status>('pending'),history=ref<string[]>([])
@@ -19,6 +34,8 @@ const compare=ref<Box[]|null>(null),compareLabel=ref(''),previous=ref(0)
 const zoom=ref(100),mode=ref<'edit'|'draw'|'pan'>('edit'),visible=ref(true)
 const paper=ref<HTMLElement>(),viewport=ref<HTMLElement>(),ready=ref(false)
 const selectedBoxes=computed(()=>boxes.value.filter(b=>selected.value.includes(b.id)))
+const scope=ref<'all'|'selected'>('all')
+const incoming=computed(()=>scope.value==='all'?boxes.value:selectedBoxes.value)
 const focus=computed(()=>selectedBoxes.value[0])
 const labels={pending:'待审核',fix:'待修正',done:'已确认'}
 const url=computed(()=>'books/'+book.value?.id+'/'+page.value)
@@ -30,7 +47,7 @@ const id=()=>crypto.randomUUID()
 const clone=(items:Box[])=>items.map(b=>({...b}))
 const checkpoint=()=>JSON.stringify({boxes:boxes.value,status:status.value})
 const guard=()=>!dirty.value||confirm('本页尚未保存。放弃修改并离开？')
-function prevent(e:BeforeUnloadEvent){if(dirty.value)e.preventDefault()}
+function prevent(e:BeforeUnloadEvent){if(dirty.value&&!session.leaving)e.preventDefault()}
 function leave(){if(!loading.value&&guard())emit('back')}
 function message(e:unknown){error.value=e instanceof Error?e.message:String(e)}
 async function work(task:()=>Promise<void>){
@@ -41,6 +58,8 @@ async function work(task:()=>Promise<void>){
 async function library(){
   const result=await request('library')
   books.value=result.books;catalog.value=result.catalog
+  emit('scenes',result.scenes)
+  if(book.value)book.value=books.value.find(b=>b.id===book.value?.id)??book.value
   if(!catalog.value.includes(source.value))source.value=''
 }
 function reset(){
@@ -59,16 +78,18 @@ async function read(b:Book,n:number){
   if(!Number.isInteger(n)||n<1||n>b.pages)throw new Error('请输入 1 到 '+b.pages+' 的页码')
   const result=await request('books/'+b.id+'/'+n)
   const changed=b.id!==book.value?.id||n!==page.value
-  if(changed){ready.value=false;zoom.value=100}
+  if(changed){ready.value=false;zoom.value=100;scope.value='all'}
+  if(!changed&&!ready.value)retry.value++
+  missing.value=result.missing
   book.value=b;page.value=n;jump.value=n;versions.value=result.history;states.value=result.statuses
   reset()
-  localStorage.setItem('ph.book',b.id);localStorage.setItem('ph.page.'+b.id,String(n))
+  localStorage.setItem(pref('book'),b.id);localStorage.setItem(pref('page.'+b.id),String(n))
   if(changed)await nextTick(()=>{
     viewport.value?.scrollTo(0,0)
     document.querySelector('.pages .here')?.scrollIntoView({block:'nearest'})
   })
 }
-function resume(b:Book){return Number(localStorage.getItem('ph.page.'+b.id))||1}
+function resume(b:Book){return Number(localStorage.getItem(pref('page.'+b.id)))||1}
 function go(n:number,b=book.value){
   if(!b||!guard()){jump.value=page.value;return}
   work(()=>read(b,n))
@@ -85,19 +106,33 @@ onMounted(()=>{
   window.addEventListener('beforeunload',prevent)
   work(async()=>{
     await library()
-    const b=books.value.find(b=>b.id===(props.target?.book||localStorage.getItem('ph.book')))
-    if(b)await read(b,b.id===props.target?.book?props.target.page:resume(b))
+    const target=props.resumeView?undefined:props.target
+    const b=books.value.find(b=>b.id===(target?.book||localStorage.getItem(pref('book'))))
+    if(b)await read(b,b.id===target?.book?target.page:resume(b))
   })
 })
 onBeforeUnmount(()=>window.removeEventListener('beforeunload',prevent))
-function importSource(el?:HTMLInputElement){
-  const input=el?takeFiles(el):source.value
+function importSource(el?:HTMLInputElement|boolean){
+  const input=typeof el==='boolean'?el:el?takeFiles(el):source.value
   if(!guard())return
   work(async()=>{
-    const result=await importBook(input)
+    const result=typeof input==='boolean'?await pickBook(input):await importBook(input)
+    if(!result)return
+    query.value=''
     await library()
     const b=books.value.find(b=>b.id===result.id)!
     await read(b,resume(b));notice.value=result.reused?'已打开原有记录':'已导入 '+b.pages+' 页'
+  })
+}
+function closeSettings(changed:boolean){
+  settings.value=false
+  work(async()=>{
+    await library()
+    if(changed||missing.value||!ready.value){
+      missing.value=(await request(url.value)).missing
+      if(!ready.value)retry.value++
+    }
+    if(changed)notice.value='书籍设置已更新'
   })
 }
 function mark(old:string){
@@ -131,10 +166,11 @@ function remove(){apply(boxes.value.filter(b=>!selected.value.includes(b.id)))}
 function split(dir:'h'|'v'){
   const left={...focus.value,id:id()},right={...focus.value,id:id()}
   if(dir==='h')left.b=right.y=(left.y+left.b)/2
-  else right.r=left.x=(left.x+left.r)/2
+  else left.r=right.x=(left.x+left.r)/2
   const items=clone(boxes.value)
-  items.splice(items.findIndex(b=>b.id===focus.value.id),1,left,right)
-  apply(items,[left.id])
+  const parts=dir==='v'&&book.value?.direction!=='ltr'?[right,left]:[left,right]
+  items.splice(items.findIndex(b=>b.id===focus.value.id),1,...parts)
+  apply(items,[parts[0].id])
 }
 function merge(){
   const sel=selectedBoxes.value
@@ -158,6 +194,12 @@ async function save(s=status.value){
 function detect(){
   work(async()=>{
     const found:Box[]=await request(url.value+'/detect','POST')
+    compare.value=null;previous.value=0
+    if(!found.length)throw new Error('没有识别到分格，已保留当前内容。可以手动框选。')
+    if(!boxes.value.length&&status.value!=='done'){
+      apply(found)
+      return
+    }
     compare.value=found;compareLabel.value='工具候选';visible.value=true
     notice.value='橙色虚线为工具建议，原稿未变'
   })
@@ -172,14 +214,15 @@ function useSuggestion(){
   apply(clone(compare.value));compare.value=null;previous.value=0
 }
 function transfer(kind:'new'|'append'|'replace'){
-  if(!book.value||!selected.value.length)return
+  const ids=kind==='replace'?[...selected.value]:incoming.value.map(b=>b.id)
+  if(!book.value||!ids.length||(kind==='replace'&&ids.length!==1))return
   if(kind==='replace'&&!confirm('仅替换当前镜头 '+props.target?.id+' 的关键帧？原文件和其他镜头不变。'))return
-  if(kind==='append'&&!confirm('向「'+props.sceneTitle+'」末尾追加 '+selected.value.length+' 镜？'))return
+  if(kind==='append'&&!confirm('向「'+props.sceneTitle+'」末尾追加 '+ids.length+' 镜？'))return
   work(async()=>{
     if(dirty.value)await save()
     const result=await request(url.value+'/shots','POST',{
       scene:props.sceneId,expectedLayout:props.revision,revision:latest.value.revision,
-      newScene:kind==='new',replace:kind==='replace'?props.target?.id:null,ids:selected.value
+      newScene:kind==='new',replace:kind==='replace'?props.target?.id:null,ids
     })
     emit('added',result.scene,result.ids[0])
   })
@@ -240,8 +283,8 @@ function position(b:Box){
 function tool(next:typeof mode.value){mode.value=next;visible.value=true}
 </script>
 <template>
-<header><strong>PH <em>STUDIO</em></strong><span>漫画分格</span>
-  <button :disabled="loading" @click="leave">返回镜头编排</button>
+<header><ProjectNav :busy="loading" :dirty="dirty" :save="save"/><span>漫画分格</span>
+  <button :disabled="loading" @click="leave">{{sceneId?'返回镜头编排':'镜头编排与回收站'}}</button>
   <button :disabled="!book||loading" @click="comparing=true">对照阅读</button><i/>
   <small>{{loading?'本机处理中…':dirty?'本页有未保存的修改':notice||'本地书库'}}</small>
   <button :disabled="!book||loading" @click="work(()=>save())">保存本页</button>
@@ -263,12 +306,21 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
     <input hidden type="file" ref="files" multiple accept=".pdf,.mobi,.jpg,.jpeg,.png,.webp,.bmp" @change="importSource(files)">
     <input hidden type="file" ref="folder" webkitdirectory multiple @change="importSource(folder)">
     <div class="catalog">
+      <div class="source-actions">
+        <button @click="importSource(false)">引用文件</button>
+        <button @click="importSource(true)">引用图片目录</button>
+      </div>
+      <small>只读引用 · 不复制原件</small>
       <button @click="files?.click()">＋ PDF、MOBI 或图片</button>
       <button @click="folder?.click()">＋ 图片文件夹</button>
-      <small>手选文件在本机保存一份副本，重复内容复用。文件夹含子目录。</small>
+      <small>复制到项目 · 重复内容复用原书</small>
     </div>
-    <div class="book-list">
-      <button v-for="b in books" :key="b.id" :class="{current:b.id===book?.id}" @click="go(resume(b),b)">{{b.title}} <small>{{b.pages}} 页</small></button>
+    <input v-if="books.length" type="search" v-model="query" aria-label="搜索书库" placeholder="书名、卷话、语言、标签">
+    <div class="book-list" v-if="books.length">
+      <button v-for="b in filtered" :key="b.id" :class="{current:b.id===book?.id}" @click="go(resume(b),b)">
+        <b>{{b.title}}</b><small>{{[description(b),b.pages+' 页',b.external?'引用':'副本'].filter(Boolean).join(' · ')}}</small>
+      </button>
+      <small v-if="!filtered.length">未找到匹配的书籍</small>
     </div>
     <template v-if="book">
       <h2>审核进度</h2>
@@ -276,21 +328,24 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
       <progress :value="done" :max="book.pages"></progress>
       <button @click="nextPending">下一个未确认页 ›</button>
       <div class="row"><button v-for="n in needsFix" :key="n" @click="go(n)">P.{{n}}</button></div>
-      <div class="pages"><button v-for="n in book.pages" :key="n" :class="[states[n],{here:page===n}]" @click="go(n)">{{n}}</button></div>
+      <div class="pages" :dir="rtl?'rtl':'ltr'"><button v-for="n in book.pages" :key="n" :class="[states[n],{here:page===n}]" @click="go(n)">{{n}}</button></div>
     </template>
   </section>
   <section v-if="!book" class="box welcome">
-    <h1>打开一卷漫画</h1><p>从左侧选取 PDF、图像型 MOBI 或图片，翻到需要的页面。</p>
-    <p>可以先试自动分格，也可以直接在原页画框。选好的分格会按阅读顺序加入镜头编排。</p>
+    <h1>打开一卷漫画</h1><p>从一张图片开始，或导入 PDF、图像型 MOBI 和图片文件夹。</p>
+    <div class="row"><button class="solid" @click="files?.click()">＋ 导入漫画</button><button @click="folder?.click()">导入图片文件夹</button></div>
+    <p>可以先试自动分格，也可以直接在原页画框。默认按阅读顺序加入本页全部分格。</p>
   </section>
   <template v-else>
     <section class="box canvas">
-      <div class="row"><strong>{{book.title}}</strong><i/>
-        <button :disabled="page===1" @click="go(page-1)">‹</button>
+      <div class="row"><strong :title="book.title">{{book.title}}</strong>
+        <button @click="settings=true">书籍设置</button><i/>
+        <PageTurn :page="page" :total="book.pages" :rtl="rtl" @go="go">
         <input type="number" aria-label="页码" min="1" :max="book.pages" v-model.number="jump" @keydown.enter="go(jump)">
         <span>/ {{book.pages}}</span><button @click="go(jump)">跳页</button>
-        <button :disabled="page===book.pages" @click="go(page+1)">›</button>
+        </PageTurn>
       </div>
+      <button v-if="missing" class="danger" @click="settings=true">原件缺失或变化 · 重新定位</button>
       <div class="row tools">
         <button :class="{solid:mode==='edit'}" @click="tool('edit')">调整</button>
         <button :class="{solid:mode==='draw'}" @click="tool('draw')">＋ 框选</button>
@@ -304,8 +359,8 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
       <div ref="viewport" class="viewport">
         <div ref="paper" :class="['paper',mode]" :style="{width:zoom+'%'}"
           @pointerdown.prevent="down($event)" @pointermove="move" @pointerup="finish()" @pointercancel="finish(true)">
-          <img draggable="false" :key="url" :src="'/api/'+url+'/image'" alt="原页"
-            @load="if(!ready){ready=true;fitPage()}" @error="ready=false;error='页面无法读取。请核对本机原卷或重新导入。'">
+          <img draggable="false" :key="url+':'+retry" :src="apiRoot+url+'/image'" alt="原页"
+            @load="if(!ready){ready=true;fitPage()}" @error="ready=false;error='页面无法读取。请在「书籍设置」中核对来源并重新定位。'">
           <template v-if="visible&&ready">
             <div v-for="(b,i) in boxes" :key="b.id" :class="['region',{chosen:selected.includes(b.id)}]"
               :style="position(b)" @pointerdown.stop.prevent="down($event,b)">
@@ -333,8 +388,8 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
       </select>
       <div v-if="compare!==null" class="suggestions">
         <p>橙色虚线 · {{compareLabel}} {{compare.length}} 格</p>
-        <small>采用后先替换当前草稿，保存后才产生新版本。</small>
-        <div class="row"><button @click="useSuggestion">采用为草稿</button><button @click="compare=null;previous=0">保留当前</button></div>
+        <small>要替换当前 {{boxes.length}} 格吗？保存前可撤销。</small>
+        <div class="row"><button @click="useSuggestion">{{previous?'采用历史版本':'替换当前分格'}}</button><button @click="compare=null;previous=0">保留当前</button></div>
       </div>
       <div class="row"><h2>阅读顺序 · {{boxes.length}} 格</h2><i/>
         <button @click="selected=boxes.map(b=>b.id)">全选</button><button @click="selected=[]">清空选择</button></div>
@@ -350,19 +405,26 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
         <button :disabled="selected.length<2" @click="merge">合并所选</button>
         <button :disabled="!selected.length" @click="remove">删除所选</button>
       </div>
-      <h2>制作镜头 · 已选 {{selected.length}} 格</h2>
-      <small>按阅读顺序入镜，自动保存当前页。新镜头不要求命名。</small>
-      <button class="solid" :disabled="!selected.length||!ready" @click="transfer('new')">新建场景并加入</button>
-      <button :disabled="!selected.length||!ready" @click="transfer('append')">追加到 {{sceneTitle}}</button>
+      <h2>制作镜头</h2>
+      <div class="row scope" role="radiogroup" aria-label="加入范围">
+        <label><input type="radio" v-model="scope" value="all">本页全部（{{boxes.length}}）</label>
+        <label><input type="radio" v-model="scope" value="selected">仅选中（{{selected.length}}）</label>
+      </div>
+      <small>按阅读顺序加入，自动保存当前页。</small>
+      <button class="solid" :disabled="!incoming.length||!ready" @click="transfer('new')">新建场景并加入 {{incoming.length}} 格</button>
+      <button v-if="sceneId" :disabled="!incoming.length||!ready" @click="transfer('append')">追加 {{incoming.length}} 格到 {{sceneTitle}}</button>
       <button v-if="target" :disabled="selected.length!==1||!ready" @click="transfer('replace')">替换当前镜头 {{target.id.slice(0,5)}} 的关键帧</button>
     </section>
   </template>
   </fieldset>
 </main>
+<BookSettings v-if="settings && book" :book="book" @close="closeSettings"/>
 <CompareReader v-if="comparing && book" :main-id="book.id" :start-page="page"
   @close="comparing=false;work(library)"/>
 </template>
 <style scoped>
+.scope label{display:flex;align-items:center;gap:3px;cursor:pointer;font-size:13px}
+.scope input{accent-color:var(--teal);margin:0}
 .reader{padding:12px 1.5vw}
 .reader-grid{border:0;margin:0;padding:0;display:grid;grid-template-columns:clamp(185px,17vw,265px) minmax(0,1fr) clamp(270px,24vw,360px);gap:12px;min-width:0}
 .box{padding:14px;display:flex;flex-direction:column;gap:12px;max-height:calc(100vh - 98px);overflow:auto}
@@ -370,6 +432,10 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
 .shelf .catalog,.book-list{display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}
 .book-list{max-height:21vh;overflow:auto;flex-shrink:0}
 .book-list button{text-align:left;overflow-wrap:anywhere}
+.book-list small{display:block;margin-top:2px}
+.source-actions{display:grid;gap:5px;grid-template-columns:1fr 1.2fr}
+.source-actions button{padding:6px 3px;color:var(--teal);background:#f0f7f4}
+.shelf input[type=search]{padding:7px 9px;font-size:13px}
 .pages{display:grid;grid-template-columns:repeat(auto-fit,minmax(37px,1fr));gap:4px;overflow:auto;min-height:115px}
 .pages button{font:13px/1.6 Consolas;padding:5px 0}
 .pages .done{background:#ceebe0}.pages .fix,.suggestions{background:#fff1d5;color:#7a4a12}

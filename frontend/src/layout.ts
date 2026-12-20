@@ -1,3 +1,4 @@
+import {apiRoot} from './projects'
 export type Group = {id:string, name:string, note:string, locked:boolean}
 export type Shot = {id:string, groupId:string|null}
 export type Focus = {mode:'cover'|'contain',x:number,y:number}
@@ -44,7 +45,7 @@ export function movement(scene:Scene,source:number,target:number){
   return {layout,shot,options}
 }
 export async function request(path:string,method='GET',body?:unknown) {
-  const resp=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-Studio':'1'},
+  const resp=await fetch(apiRoot+path,{method,headers:{'Content-Type':'application/json','X-Studio':'1'},
     body:body===undefined?undefined:JSON.stringify(body)})
   const result=await resp.json()
   if(!resp.ok) {

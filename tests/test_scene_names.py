@@ -8,7 +8,7 @@ from backend.scene_names import scene_list, rename, Rename, volume_label
 
 
 def test_names_and_real_page_sets(tmp_path):
-    store=Studio(tmp_path/"db")
+    store=Studio(tmp_path/"db",demo=True)
     Library(store)
     with store.transaction(True) as db:
         db.execute("INSERT INTO book VALUES ('a','Manga Vol_09','pdf','[]',100,'a')")

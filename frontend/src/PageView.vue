@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import PageTurn from './PageTurn.vue'
 import {ref,nextTick,watch} from 'vue'
-const props=defineProps<{side:string,src:string,page:number,total:number,min:number,locked?:boolean}>()
+const props=defineProps<{side:string,src:string,page:number,total:number,min:number,locked?:boolean,rtl?:boolean}>()
 const emit=defineEmits<{go:[n:number],ready:[ok:boolean]}>()
 const frame=ref<HTMLDivElement>(),image=ref<HTMLImageElement>(),zoom=ref(1),jump=ref(props.page||props.min)
 const status=ref('读取中…')
@@ -73,12 +74,12 @@ defineExpose({locate,restore})
     </div>
   </div>
   <div v-if="src" class="row controls">
-    <button :disabled="locked||page<=min" :aria-label="side+'上一页'" @click="emit('go',page-1)">‹</button>
+    <PageTurn :page="page" :total="total" :min="min" :locked="locked" :rtl="rtl" :side="side" @go="emit('go',$event)">
     <input type="number" :aria-label="side+'页码'" :min="min" :max="total" v-model.number="jump"
       :disabled="locked||!total" @keydown.enter="go">
     <small>/ {{total||'—'}}</small>
     <button :disabled="locked||!total" @click="go">跳页</button>
-    <button :disabled="locked||page>=total||!page" :aria-label="side+'下一页'" @click="emit('go',page+1)">›</button>
+    </PageTurn>
     <i/>
     <button :disabled="zoom<=1" :aria-label="side+'缩小'" @click="scale(Math.max(1,zoom-.5))">−</button>
     <button :disabled="!src" title="适应整页" @click="scale(1)">{{Math.round(zoom*100)}}%</button>
@@ -88,7 +89,7 @@ defineExpose({locate,restore})
 </template>
 <style scoped>
 .page-view{min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:white;border-radius:10px;overflow:hidden}
-.row{gap:6px;padding:8px 12px}
+.title,.controls{gap:6px;padding:8px 12px}
 .title{min-height:54px;flex-wrap:nowrap}
 .frame{overflow:auto;background:#dce2de;scrollbar-color:#8c9f99 transparent}
 .frame>div{position:relative;display:grid;place-items:center}
@@ -97,5 +98,5 @@ span{z-index:1;padding:8px;background:#f5f7f5;border-radius:6px;color:#47655d}
 .pan{cursor:grab;touch-action:none}.pan:active{cursor:grabbing}
 .controls button,input{padding:4px 10px}
 input{width:72px}
-@media(max-width:490px){.row{gap:3px;padding:6px}.controls button,input{padding:4px 6px}input{width:58px}}
+@media(max-width:490px){.title,.controls{gap:3px;padding:6px}.controls button,input{padding:4px 6px}input{width:58px}}
 </style>
