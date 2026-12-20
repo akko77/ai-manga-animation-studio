@@ -14,6 +14,7 @@ test('image import, corrections, history and handoff',async({page})=>{
     ctx.fillStyle='teal';ctx.fillRect(30,30,330,180);ctx.fillRect(30,245,330,190)
     return canvas.toDataURL().split(',')[1]
   })
+  await expect(page.getByRole('button',{name:'＋ PDF、MOBI 或图片'})).toBeEnabled()
   await page.locator('input[type=file]').first().setInputFiles({
     name:'第2页.png',mimeType:'image/png',buffer:Buffer.from(b64,'base64')
   })

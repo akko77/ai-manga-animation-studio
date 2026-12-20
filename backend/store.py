@@ -88,7 +88,7 @@ class Studio:
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.transaction(write=True) as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (1, 2):
+            if version in (1, 2, 3, 4):
                 return
             if version != 0:
                 raise RuntimeError("未知数据库版本，请检查备份")

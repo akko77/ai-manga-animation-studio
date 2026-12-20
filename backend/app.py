@@ -9,6 +9,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .store import Edit, Studio, Thumbnail, Undo, sample
 from .library import Library, routes
+from . import comparison
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,6 +32,7 @@ def create_app():
     media = media_paths()
     lib = Library(studio, ROOT / "data/tools.local.json")
     app.include_router(routes(lib))
+    app.include_router(comparison.routes(studio))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
 
     @app.middleware("http")

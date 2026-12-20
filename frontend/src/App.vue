@@ -4,8 +4,10 @@ import {copy,number,rangeOf,makeGroup,merge,isContinuous,movement,request} from 
 import type {Scene,Layout,Focus,Group} from './layout'
 import Still from './Still.vue'
 import Reader from './Reader.vue'
+import CompareReader from './CompareReader.vue'
 import SceneTools,{type SceneInfo} from './SceneTools.vue'
 
+const comparing=ref(false)
 const reading=ref(false)
 const scenes=ref<SceneInfo[]>([])
 function renamed(info:SceneInfo){
@@ -205,7 +207,8 @@ function submit(){
 <Reader v-if="reading" :sceneId="currentScene" :target="active" :revision="scene.layoutRevision"
   :sceneTitle="scenes.find(s=>s.id===currentScene)?.title||''" @back="reading=false" @added="changeScene"/>
 <template v-else>
-<header><strong>PH <em>STUDIO</em></strong><button :disabled="busy" @click="reading=true">漫画分格</button><span>镜头编排</span><i/>
+<header><strong>PH <em>STUDIO</em></strong><button :disabled="busy" @click="reading=true">漫画分格</button>
+  <button :disabled="busy||!active" @click="comparing=true">对照阅读</button><span>镜头编排</span><i/>
   <small role="status">{{busy?'正在保存…':status}} · v{{scene.layoutRevision}}</small>
   <button id="undo" :disabled="!scene.undoId||busy" @click="undo">↶ 撤销编排</button>
   <button class="accent" :disabled="busy||!shots.length" @click="snapshot">保存顺序快照</button>
@@ -320,5 +323,8 @@ function submit(){
       <button class="solid" type="submit" :disabled="busy">保存</button></div>
   </form>
 </dialog>
+<CompareReader v-if="comparing && active" :main-id="active.book||'sample'" :start-page="active.page"
+  :positions="shots.map(s=>({id:s.id,book:cards[s.id].book||'sample',page:cards[s.id].page}))"
+  :shot-index="index" @close="comparing=false"/>
 </template>
 </template>

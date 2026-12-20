@@ -19,6 +19,7 @@ from pydantic import Field, model_validator
 
 from .store import Studio, StrictModel
 from .scene_names import Rename, rename, scene_list
+from . import comparison, mobi
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".webp", ".png", ".bmp"}
 PDF_LOCK = threading.Lock()  # PDFium must not be called concurrently
@@ -112,7 +113,7 @@ class Library:
 
     def migrate(self):
         with self.store.transaction() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+            if db.execute("PRAGMA user_version").fetchone()[0] == 4:
                 return
         # An online backup is consistent even if an older instance is still reading.
         backup = self.base / ("before-library-" + key() + ".sqlite3")
@@ -121,32 +122,50 @@ class Library:
             if dest.execute("pragma integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("备份未通过检查")
         with self.store.transaction(True) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 4:
                 return
-            db.execute("""CREATE TABLE book(id TEXT PRIMARY KEY, title TEXT, kind TEXT,
-                       files TEXT, pages INTEGER, digest TEXT UNIQUE)""")
-            db.execute("""CREATE TABLE page_edit(book TEXT REFERENCES book(id), page INTEGER,
-                       revision INTEGER, status TEXT, boxes TEXT,
-                       PRIMARY KEY(book,page,revision))""")
-            db.execute("CREATE TABLE scene_title(id TEXT PRIMARY KEY REFERENCES scene(id),title TEXT)")
-            db.execute("""CREATE TABLE source_history(shot TEXT REFERENCES shot(id),
-                       revision INTEGER, content TEXT, focus TEXT, PRIMARY KEY(shot,revision))""")
-            db.execute("PRAGMA user_version=2")
+            if version == 1:
+                self.create_library_tables(db)
+            if version < 3:
+                comparison.create_tables(db)
+            db.execute("ALTER TABLE reading_pair ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+            db.execute("ALTER TABLE reading_pair ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+            db.execute("PRAGMA user_version=4")
+
+    @staticmethod
+    def create_library_tables(db):
+        db.execute("""CREATE TABLE book(id TEXT PRIMARY KEY, title TEXT, kind TEXT,
+                   files TEXT, pages INTEGER, digest TEXT UNIQUE)""")
+        db.execute("""CREATE TABLE page_edit(book TEXT REFERENCES book(id), page INTEGER,
+                   revision INTEGER, status TEXT, boxes TEXT,
+                   PRIMARY KEY(book,page,revision))""")
+        db.execute("CREATE TABLE scene_title(id TEXT PRIMARY KEY REFERENCES scene(id),title TEXT)")
+        db.execute("""CREATE TABLE source_history(shot TEXT REFERENCES shot(id),
+                   revision INTEGER, content TEXT, focus TEXT, PRIMARY KEY(shot,revision))""")
 
     def catalog(self):
         if not self.library or not self.library.is_dir():
             return {}
-        return {p.name:p for p in sorted(self.library.glob("*.pdf"),key=lambda f:natural(f.name))
-                if p.is_file() and p.resolve().parent == self.library}
+        entries = {}
+        for paths in (self.library.glob("*.pdf"), self.library.rglob("*.mobi")):
+            for p in sorted(paths, key=lambda f:natural(f.name)):
+                if p.is_file() and p.resolve().is_relative_to(self.library):
+                    entries[p.relative_to(self.library).as_posix()] = p
+        return entries
 
-    def register(self, files):
+    def register(self, files, *, reference=False):
         paths = [f[1] for f in files]
-        kind = "pdf" if paths[0].suffix.lower()==".pdf" else "images"
-        if len(files)>1 and any(p.suffix.lower()==".pdf" for p in paths):
-            raise HTTPException(422,"一次请只选一份 PDF 或一批图片")
+        volumes = {".pdf":"pdf", ".mobi":"mobi"}
+        kind = volumes.get(paths[0].suffix.lower(), "images")
+        if len(files)>1 and any(p.suffix.lower() in volumes for p in paths):
+            raise HTTPException(422,"一次请只选一份 PDF、MOBI 或一批图片")
         try:
             if kind=="pdf":
                 count = pdf_page(paths[0])
+            elif kind=="mobi":
+                records = mobi.image_records(paths[0])
+                count = len(records)
             else:
                 count = len(files)
                 for path in paths:
@@ -158,27 +177,32 @@ class Library:
         except Exception as exc:
             raise HTTPException(422,"文件损坏、已加密或格式暂不支持") from exc
         detail = [dict(name=name, path=str(p.resolve()), stamp=fingerprint(p)) for name,p in files]
+        if kind=="mobi":
+            detail[0]["records"] = records
         ident = hashlib.sha256(''.join(digest(p) for p in paths).encode()).hexdigest()
         name = Path(files[0][0]).stem
         if len(files)>1:
             name = Path(files[0][0]).parent.name or f"{name} 等 {count} 张"
         with self.store.transaction(True) as db:
-            row = db.execute("SELECT id FROM book WHERE digest=?", (ident,)).fetchone()
+            row = db.execute("SELECT id,files FROM book WHERE digest=?", (ident,)).fetchone()
             if row:
-                db.execute("UPDATE book SET files=? WHERE id=?", (json.dumps(detail),row[0]))
+                # Opening an existing volume for comparison should keep its working source.
+                if not reference or not all(Path(f["path"]).is_file() and
+                        fingerprint(Path(f["path"])) == f["stamp"] for f in json.loads(row[1])):
+                    db.execute("UPDATE book SET files=? WHERE id=?", (json.dumps(detail),row[0]))
                 return {"id":row[0], "reused":True}
             bid=key()
             db.execute("INSERT INTO book VALUES (?,?,?,?,?,?)",
                        (bid,name,kind,json.dumps(detail),count,ident))
             return {"id":bid,"reused":False}
 
-    def upload(self, files):
+    def upload(self, files, *, reference=False):
         items = []
         for part in sorted(files,key=lambda f:natural(f.filename or "")):
             name=(part.filename or "").replace("\\","/")
             suffix=Path(name).suffix.lower()
-            if suffix not in IMAGE_TYPES | {".pdf"}:
-                raise HTTPException(422, "支持 PDF、JPG、PNG、BMP 和 WebP")
+            if suffix not in IMAGE_TYPES | {".pdf",".mobi"}:
+                raise HTTPException(422, "支持 PDF、图像型 MOBI、JPG、PNG、BMP 和 WebP")
             temp=self.sources/(key()+".part")
             try:
                 with temp.open("xb") as out:
@@ -194,14 +218,14 @@ class Library:
                 temp.unlink(missing_ok=True)
         if not items:
             raise HTTPException(422,"没有可用图片")
-        return self.register(items)
+        return self.register(items, reference=reference)
 
     def book(self,bid,n):
         with self.store.transaction() as db:
             row=db.execute("SELECT kind,files,pages FROM book WHERE id=?", (bid,)).fetchone()
         if not row or not 1<=n<=row[2]:
             raise HTTPException(404,"书或页面不存在")
-        return row[0],json.loads(row[1])[0 if row[0]=="pdf" else n-1]
+        return row[0],json.loads(row[1])[0 if row[0] in ("pdf","mobi") else n-1]
 
     def render(self,bid,n):
         kind,item=self.book(bid,n)
@@ -215,6 +239,8 @@ class Library:
         try:
             if kind=="pdf":
                 im=pdf_page(original,n)
+            elif kind=="mobi":
+                im=mobi.read_image(original,item["records"][n-1])
             else:
                 with Image.open(original) as src:
                     verify_image(src)
@@ -362,15 +388,15 @@ def routes(lib):
         return rename(lib.store, scene, body)
 
     @router.post("/books/local")
-    def local(name:str):
+    def local(name:str, reference:bool=False):
         p=lib.catalog().get(name)
         if not p:
-            raise HTTPException(404,"请从书库列表选择 PDF")
-        return lib.register([(name,p)])
+            raise HTTPException(404,"请从书库列表选择卷册")
+        return lib.register([(name,p)], reference=reference)
 
     @router.post("/books")
-    def upload(files:list[UploadFile]):
-        return lib.upload(files)
+    def upload(files:list[UploadFile], reference:bool=False):
+        return lib.upload(files, reference=reference)
 
     @router.get("/books/{bid}/{n}")
     def state(bid:str,n:int):

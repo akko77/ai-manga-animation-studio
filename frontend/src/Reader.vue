@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import {computed, onMounted, onBeforeUnmount, ref, nextTick} from 'vue'
 import {request,number,type Card} from './layout'
+import CompareReader from './CompareReader.vue'
+import {importBook,takeFiles,type Book} from './books'
+const comparing=ref(false)
 
 type Box={id:string,x:number,y:number,r:number,b:number}
-type Book={id:string,title:string,pages:number}
 type Status='pending'|'fix'|'done'
 type Version={revision:number,status:Status,boxes:Box[]}
 const props=defineProps<{sceneId:string,sceneTitle:string,target?:Card,revision:number}>()
@@ -39,7 +41,7 @@ async function work(task:()=>Promise<void>){
 async function library(){
   const result=await request('library')
   books.value=result.books;catalog.value=result.catalog
-  source.value ||= catalog.value.find(s=>s.includes('09.pdf'))||catalog.value[0]||''
+  if(!catalog.value.includes(source.value))source.value=''
 }
 function reset(){
   boxes.value=clone(latest.value.boxes);status.value=latest.value.status
@@ -83,25 +85,16 @@ onMounted(()=>{
   window.addEventListener('beforeunload',prevent)
   work(async()=>{
     await library()
-    const b=books.value.find(b=>b.id===(props.target?.book||localStorage.getItem('ph.book')))||books.value[0]
+    const b=books.value.find(b=>b.id===(props.target?.book||localStorage.getItem('ph.book')))
     if(b)await read(b,b.id===props.target?.book?props.target.page:resume(b))
   })
 })
 onBeforeUnmount(()=>window.removeEventListener('beforeunload',prevent))
 function importSource(el?:HTMLInputElement){
-  const list=Array.from(el?.files||[]).filter(f=>(el===folder.value?/\.(png|jpe?g|bmp|webp)$/i:/\.(png|jpe?g|bmp|webp|pdf)$/i).test(f.name))
-  if(el)el.value=''
+  const input=el?takeFiles(el):source.value
   if(!guard())return
   work(async()=>{
-    let result
-    if(el){
-      if(!list.length)throw new Error('没有支持的图片或 PDF')
-      const form=new FormData()
-      for(const file of list)form.append('files',file,file.webkitRelativePath||file.name)
-      const response=await fetch('/api/books',{method:'POST',headers:{'X-Studio':'1'},body:form})
-      result=await response.json()
-      if(!response.ok)throw new Error(typeof result.detail==='string'?result.detail:'导入失败，请检查格式或文件数量')
-    }else result=await request('books/local?name='+encodeURIComponent(source.value),'POST')
+    const result=await importBook(input)
     await library()
     const b=books.value.find(b=>b.id===result.id)!
     await read(b,resume(b));notice.value=result.reused?'已打开原有记录':'已导入 '+b.pages+' 页'
@@ -248,7 +241,8 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
 </script>
 <template>
 <header><strong>PH <em>STUDIO</em></strong><span>漫画分格</span>
-  <button :disabled="loading" @click="leave">返回镜头编排</button><i/>
+  <button :disabled="loading" @click="leave">返回镜头编排</button>
+  <button :disabled="!book||loading" @click="comparing=true">对照阅读</button><i/>
   <small>{{loading?'本机处理中…':dirty?'本页有未保存的修改':notice||'本地书库'}}</small>
   <button :disabled="!book||loading" @click="work(()=>save())">保存本页</button>
   <button class="accent" :disabled="!book||loading||!ready" @click="work(()=>save('done'))">✓ 确认整页</button>
@@ -260,13 +254,16 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
     <h2>我的书库</h2>
     <div v-if="catalog.length" class="catalog">
       <small>本机原卷 · 只读引用</small>
-      <select v-model="source" aria-label="本机原卷"><option v-for="s in catalog" :key="s">{{s}}</option></select>
-      <button class="solid" @click="importSource()">打开本机卷册</button>
+      <select v-model="source" aria-label="本机原卷">
+        <option value="" disabled>选择本机卷册</option>
+        <option v-for="s in catalog" :key="s" :value="s">{{s.split('/').pop()}}</option>
+      </select>
+      <button class="solid" :disabled="!source" @click="importSource()">打开本机卷册</button>
     </div>
-    <input hidden type="file" ref="files" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.bmp" @change="importSource(files)">
+    <input hidden type="file" ref="files" multiple accept=".pdf,.mobi,.jpg,.jpeg,.png,.webp,.bmp" @change="importSource(files)">
     <input hidden type="file" ref="folder" webkitdirectory multiple @change="importSource(folder)">
     <div class="catalog">
-      <button @click="files?.click()">＋ PDF 或图片</button>
+      <button @click="files?.click()">＋ PDF、MOBI 或图片</button>
       <button @click="folder?.click()">＋ 图片文件夹</button>
       <small>手选文件在本机保存一份副本，重复内容复用。文件夹含子目录。</small>
     </div>
@@ -283,7 +280,7 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
     </template>
   </section>
   <section v-if="!book" class="box welcome">
-    <h1>打开一卷漫画</h1><p>从左侧选取 PDF 或图片，翻到需要的页面。</p>
+    <h1>打开一卷漫画</h1><p>从左侧选取 PDF、图像型 MOBI 或图片，翻到需要的页面。</p>
     <p>可以先试自动分格，也可以直接在原页画框。选好的分格会按阅读顺序加入镜头编排。</p>
   </section>
   <template v-else>
@@ -308,7 +305,7 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
         <div ref="paper" :class="['paper',mode]" :style="{width:zoom+'%'}"
           @pointerdown.prevent="down($event)" @pointermove="move" @pointerup="finish()" @pointercancel="finish(true)">
           <img draggable="false" :key="url" :src="'/api/'+url+'/image'" alt="原页"
-            @load="ready=true;fitPage()" @error="ready=false;error='页面无法读取。请核对本机原卷或重新导入。'">
+            @load="if(!ready){ready=true;fitPage()}" @error="ready=false;error='页面无法读取。请核对本机原卷或重新导入。'">
           <template v-if="visible&&ready">
             <div v-for="(b,i) in boxes" :key="b.id" :class="['region',{chosen:selected.includes(b.id)}]"
               :style="position(b)" @pointerdown.stop.prevent="down($event,b)">
@@ -362,6 +359,8 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
   </template>
   </fieldset>
 </main>
+<CompareReader v-if="comparing && book" :main-id="book.id" :start-page="page"
+  @close="comparing=false;work(library)"/>
 </template>
 <style scoped>
 .reader{padding:12px 1.5vw}
