@@ -302,7 +302,7 @@ function position(b:Box){
 function tool(next:typeof mode.value){mode.value=next;visible.value=true}
 </script>
 <template>
-<header><ProjectNav :busy="loading" :dirty="dirty" :save="save"/><span>漫画分格</span>
+<header><ProjectNav :busy="loading" :dirty="dirty" :save="save" :here="here"/><span>漫画分格</span>
   <EpisodePlanner :active="episode" :here="here" :scene="sceneId" :disabled="loading" @use="emit('use',$event)"
     @page="openPage" @scene="guard()&&emit('scene',$event)"/>
   <button :disabled="loading" @click="leave">{{sceneId?'返回镜头编排':'镜头编排与回收站'}}</button>

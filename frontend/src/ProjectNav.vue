@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import {ref} from 'vue'
 import AssetLibrary from './AssetLibrary.vue'
+import DialogueDesk from './DialogueDesk.vue'
+import type {PlannedPage} from './episodes'
 import {goProject,session,projects,type Listing,type Project} from './projects'
-const props=defineProps<{busy:boolean,dirty?:boolean,save?:()=>Promise<void>,shot?:string}>()
+const props=defineProps<{busy:boolean,dirty?:boolean,save?:()=>Promise<void>,shot?:string,here?:PlannedPage}>()
+const lines=ref(false)
 const current=session.project!
 const chooser=ref<HTMLDialogElement>(),warning=ref<HTMLDialogElement>()
 const items=ref<Project[]>([]),next=ref<Project>(),saving=ref(false),error=ref('')
@@ -31,6 +34,10 @@ async function saveAndGo(){
 <button class="project" :title="current.name" :disabled="busy" aria-label="切换项目" @click="open">{{current.name}}　⌄</button>
 <button :disabled="busy" @click="choose()">项目中心</button>
 <AssetLibrary :disabled="busy" :shot="shot"/>
+<button :disabled="busy" @click="lines=true">台词管理</button>
+<Teleport to="body">
+  <DialogueDesk v-if="lines" :here="here" :shot="shot" @close="lines=false"/>
+</Teleport>
 <dialog ref="chooser" aria-label="切换项目">
   <div class="row"><h2>切换项目</h2><i/><button @click="chooser?.close()">取消</button></div>
   <div v-if="error" role="alert">{{error}}</div>

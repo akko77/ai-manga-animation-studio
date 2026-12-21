@@ -136,6 +136,8 @@ def routes(resolve):
     def remove(uid: str, expected: int, lib=Depends(resolve)):
         with lib.store.transaction(True) as db:
             current(db, uid, expected)
+            if db.execute("SELECT 1 FROM dialogue WHERE role=?", (uid,)).fetchone():
+                raise HTTPException(409, "请先在台词中更换发声者，归档台词也会保留关联")
             if db.execute("SELECT 1 FROM catalog_item WHERE owner=?", (uid,)).fetchone():
                 raise HTTPException(409, "请先解除该角色的造型和音色关联")
             db.execute("DELETE FROM catalog_item WHERE id=?", (uid,))

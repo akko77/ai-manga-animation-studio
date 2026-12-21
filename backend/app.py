@@ -9,7 +9,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .store import Edit, Thumbnail, Undo
 from .library import routes
-from . import assets, comparison, projects, recycle
+from . import assets, comparison, dialogue, projects, recycle
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,6 +25,7 @@ def create_app(home=None, config=None):
     api.include_router(routes(resolve))
     api.include_router(comparison.routes(resolve))
     api.include_router(assets.routes(resolve))
+    api.include_router(dialogue.routes(resolve))
 
     @app.exception_handler(OSError)
     @app.exception_handler(ValueError)
