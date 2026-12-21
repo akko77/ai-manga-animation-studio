@@ -2,8 +2,8 @@
 import {computed,ref,nextTick} from 'vue'
 import {request} from './layout'
 
-type Source={label:string,title:string,pages:number[]}
-export type SceneInfo={id:string,title:string,name:string,defaultName:string,prefix:string,sources:Source[]}
+import {searchScenes,type SceneInfo} from './scenes'
+export type {SceneInfo} from './scenes'
 const props=defineProps<{scenes:SceneInfo[],active:string,busy:boolean}>()
 const emit=defineEmits<{choose:[id:string],renamed:[info:SceneInfo],remove:[],trash:[]}>()
 const menu=ref<HTMLDetailsElement>()
@@ -15,22 +15,7 @@ const current=computed(()=>props.scenes.find(s=>s.id===props.active))
 const edit=ref<HTMLDialogElement>(),search=ref<HTMLDialogElement>()
 const query=ref(''),name=ref(''),error=ref(''),saving=ref(false)
 const searchBox=ref<HTMLInputElement>(),nameBox=ref<HTMLInputElement>()
-const normalize=(s:string)=>s.normalize('NFKC').toLowerCase()
-const compact=(s:string)=>normalize(s).replace(/[\s_·-]/g,'')
-const matches=computed(()=>{
-  const tokens=normalize(query.value.trim()).split(/\s+/)
-  return props.scenes.filter(s=>{
-    const text=compact([s.title,s.defaultName,...s.sources.map(r=>r.title)].join(' '))
-    const refs=s.sources.filter(r=>tokens.every(t=>{
-      const volume=t.match(/^(?:第)?(\d+(?:\.\d+)?)卷$/)||t.match(/^(?:vol\.?|卷)(\d+(?:\.\d+)?)$/)
-      if(volume)return Number(r.label.match(/^第([\d.]+)卷(?:_|$)/)?.[1])===Number(volume[1])
-      const page=t.match(/^(?:p\.?|第)?(\d+)页?$/)
-      if(page)return r.pages.includes(Number(page[1]))||(/^\d+$/.test(t)&&compact(s.name).includes(t))
-      return text.includes(compact(t))
-    }))
-    return refs.length>0||(!s.sources.length&&tokens.every(t=>text.includes(compact(t))))
-  })
-})
+const matches=computed(()=>searchScenes(props.scenes,query.value))
 function openSearch(){
   query.value=''
   search.value?.showModal()

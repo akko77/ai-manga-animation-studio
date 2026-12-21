@@ -20,7 +20,7 @@ from pydantic import Field, model_validator
 
 from .store import Studio, StrictModel
 from .scene_names import Rename, rename, scene_list
-from . import books, comparison, mobi
+from . import books, comparison, episodes, mobi
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".webp", ".png", ".bmp"}
 PDF_LOCK = threading.Lock()  # PDFium must not be called concurrently
@@ -67,6 +67,7 @@ class Transfer(StrictModel):
     ids: list[str] = Field(min_length=1, max_length=250)
     replace: str | None = None
     newScene: bool = False
+    episode: episodes.Assignment | None = None
 
 
 def fingerprint(path):
@@ -116,6 +117,7 @@ class Library:
         self.origins = {}
         self.migrate()
         with self.store.transaction(True) as db:
+            episodes.setup(db)
             db.execute("""CREATE TABLE IF NOT EXISTS book_info(
                        id TEXT PRIMARY KEY REFERENCES book(id), revision INTEGER, body TEXT)""")
 
@@ -387,6 +389,8 @@ class Library:
         return {"revision":rev+1}
 
     def transfer(self,bid,n,body):
+        if body.episode and not body.newScene:
+            raise HTTPException(422,"请在剧集规划中调整已有场景的归属")
         if body.replace and (len(body.ids)!=1 or body.newScene):
             raise HTTPException(422,"替换只允许一格对应一个镜头")
         with self.store.transaction() as db:
@@ -419,6 +423,8 @@ class Library:
                 scene=key()
                 db.execute("INSERT INTO scene VALUES (?,0,?)",(scene,json.dumps(dict(shots=[],groups=[]))))
                 db.execute("INSERT INTO scene_title VALUES (?, '')",(scene,))
+                if body.episode:
+                    episodes.attach(db,body.episode,scene)
             version,layout=self.store.current(db,scene)
             if not body.newScene:
                 self.store.check(version,body.expectedLayout)
@@ -470,8 +476,21 @@ def routes(resolve):
         with lib.store.transaction() as db:
             volumes=books.listing(db)
             scenes=scene_list(db)
+            plans=episodes.listing(db)
             preview=comparison.preview_pages(db)
-        return dict(books=volumes,scenes=scenes,preview=preview,catalog=list(lib.catalog()))
+        return dict(books=volumes,scenes=scenes,episodes=plans,preview=preview,catalog=list(lib.catalog()))
+
+    @router.post("/episodes")
+    def create_episode(body:episodes.Plan, lib=Depends(resolve)):
+        return episodes.save(lib.store,body)
+
+    @router.put("/episodes/{eid}")
+    def edit_episode(eid:str, body:episodes.Plan, lib=Depends(resolve)):
+        return episodes.save(lib.store,body,eid)
+
+    @router.delete("/episodes/{eid}")
+    def delete_episode(eid:str, expected:int, lib=Depends(resolve)):
+        return episodes.remove(lib.store,eid,expected)
 
     @router.patch("/scenes/{scene}/name")
     def set_name(scene: str, body: Rename, lib=Depends(resolve)):

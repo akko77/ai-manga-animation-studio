@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import ProjectNav from './ProjectNav.vue'
+import EpisodePlanner from './EpisodePlanner.vue'
+import type {Episode,PlannedPage} from './episodes'
 import {pref} from './projects'
 import {ref,computed,onMounted,nextTick,watch} from 'vue'
 import {copy,number,rangeOf,makeGroup,merge,isContinuous,movement,request} from './layout'
@@ -14,6 +16,29 @@ const reading=ref(false)
 const restoring=ref(localStorage.getItem(pref('view'))==='reader')
 watch(reading,value=>localStorage.setItem(pref('view'),value?'reader':'board'))
 const scenes=ref<SceneInfo[]>([])
+const episode=ref<Episode>()
+let episodeId=localStorage.getItem(pref('episode'))||''
+const startPage=ref<PlannedPage>()
+const onlyEpisode=ref(false)
+const inEpisode=computed(()=>{
+  const map=new Map(scenes.value.map(s=>[s.id,s]))
+  return (episode.value?.scenes??[]).flatMap(id=>map.get(id)??[])
+})
+const visibleScenes=computed(()=>onlyEpisode.value?inEpisode.value:scenes.value)
+function useEpisode(e?:Episode){
+  episode.value=e
+  episodeId=e?.id||''
+  localStorage.setItem(pref('episode'),episodeId)
+  onlyEpisode.value=false
+}
+function openPage(p:PlannedPage){
+  startPage.value=p
+  reading.value=true
+}
+function toggleEpisode(){
+  onlyEpisode.value=!onlyEpisode.value
+  if(onlyEpisode.value&&!inEpisode.value.some(s=>s.id===currentScene.value))changeScene(inEpisode.value[0].id)
+}
 function renamed(info:SceneInfo){
   scenes.value=scenes.value.map(s=>s.id===info.id?info:s)
   status.value='场景名称已保存'
@@ -22,8 +47,11 @@ const currentScene=ref(localStorage.getItem(pref('scene'))||'')
 let api=''
 const title=computed(()=>scenes.value.find(s=>s.id===currentScene.value)?.title||'')
 async function chooseScene(id:string,sid?:string){
-  scenes.value=(await request('library')).scenes
+  const data=await request('library')
+  scenes.value=data.scenes
+  episode.value=data.episodes.find((e:Episode)=>e.id===episodeId)
   currentScene.value=scenes.value.some(s=>s.id===id)?id:scenes.value[0]?.id||''
+  if(!inEpisode.value.some(s=>s.id===currentScene.value))onlyEpisode.value=false
   api='scenes/'+currentScene.value+'/'
   localStorage.setItem(pref('scene'),currentScene.value)
   if(sid)selected.value=sid
@@ -83,10 +111,12 @@ async function run(work:()=>Promise<unknown>,msg:string){
 const reload=()=>changeScene(currentScene.value)
 onMounted(reload)
 function back(){
+  startPage.value=undefined
   restoring.value=false
   reading.value=false
 }
-function added(id:string,sid:string){
+function added(id:string,sid?:string){
+  startPage.value=undefined
   restoring.value=false
   changeScene(id,sid)
 }
@@ -244,9 +274,11 @@ function submit(){
 </script>
 <template>
 <Reader v-if="reading" :sceneId="currentScene" :target="active" :resume-view="restoring" :revision="scene.layoutRevision"
+  :episode="episode" :startPage="startPage" @use="useEpisode" @scene="added"
   :sceneTitle="title" @scenes="scenes=$event" @back="back" @added="added"/>
 <template v-else>
 <header><ProjectNav :busy="busy"/><button :disabled="busy" @click="reading=true">漫画分格</button>
+  <EpisodePlanner board :active="episode" :scene="currentScene" :disabled="busy" @use="useEpisode" @page="openPage" @scene="changeScene"/>
   <button :disabled="busy||!active" @click="comparing=true">对照阅读</button><span>镜头编排</span><i/>
   <small role="status">{{busy?'正在保存…':status}} · v{{scene.layoutRevision}}</small>
   <button id="undo" :disabled="!scene.undoId||busy" @click="undo">↶ 撤销编排</button>
@@ -255,9 +287,13 @@ function submit(){
 <main>
   <div v-if="error" role="alert">{{error}}　<button @click="reload">重新加载</button></div>
   <div v-if="currentScene" class="row"><select aria-label="切换场景" :value="currentScene" :disabled="busy" style="max-width:350px;font-weight:bold" @change="changeScene(($event.target as HTMLSelectElement).value)">
-    <option v-for="s in scenes" :key="s.id" :value="s.id">{{s.title}}</option>
+    <option v-for="s in visibleScenes" :key="s.id" :value="s.id">{{s.title}}</option>
   </select>
-  <SceneTools :scenes="scenes" :active="currentScene" :busy="busy" @choose="changeScene" @renamed="renamed" @remove="open('删除场景')" @trash="showTrash"/>
+  <template v-if="episode">
+    <button :disabled="busy||!inEpisode.length" :class="{current:onlyEpisode}" @click="toggleEpisode">{{onlyEpisode?'显示全部场景':'只看本集 · '+inEpisode.length}}</button>
+    <small v-if="!onlyEpisode">{{episode.scenes.includes(currentScene)?'本集场景':'未归入本集'}}</small>
+  </template>
+  <SceneTools :scenes="visibleScenes" :active="currentScene" :busy="busy" @choose="changeScene" @renamed="renamed" @remove="open('删除场景')" @trash="showTrash"/>
   <small>{{shots.length}} 镜 · {{groups.length}} 组</small>
     <i/><small>拖动 ⠿ 换序　·　← → 切镜　·　Alt + ← → 移动</small></div>
   <div v-else class="box row">

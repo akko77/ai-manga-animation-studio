@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import {computed, onMounted, onBeforeUnmount, ref, nextTick} from 'vue'
+import {computed, onMounted, onBeforeUnmount, ref, nextTick,watch} from 'vue'
+import EpisodePlanner from './EpisodePlanner.vue'
+import {episodeTitle,pageKey,type Episode,type PlannedPage} from './episodes'
 import {request,number,type Card} from './layout'
 import ProjectNav from './ProjectNav.vue'
 import {apiRoot,pref,session} from './projects'
@@ -13,12 +15,28 @@ const comparing=ref(false)
 type Box={id:string,x:number,y:number,r:number,b:number}
 type Status='pending'|'fix'|'done'
 type Version={revision:number,status:Status,boxes:Box[]}
-const props=defineProps<{sceneId:string,sceneTitle:string,resumeView?:boolean,target?:Card,revision:number}>()
-const emit=defineEmits<{scenes:[items:SceneInfo[]],back:[],added:[scene:string,id:string]}>()
+const props=defineProps<{sceneId:string,sceneTitle:string,resumeView?:boolean,target?:Card,revision:number,episode?:Episode,startPage?:PlannedPage}>()
+const emit=defineEmits<{scenes:[items:SceneInfo[]],back:[],added:[scene:string,id:string],use:[e?:Episode],scene:[id:string]}>()
 const books=ref<Book[]>([]),catalog=ref<string[]>([]),source=ref('')
 const book=ref<Book>(),page=ref(1),jump=ref(1),loading=ref(false),notice=ref(''),error=ref('')
 const settings=ref(false),query=ref(''),missing=ref(false),retry=ref(0)
 const rtl=computed(()=>book.value?.direction==='rtl')
+const here=computed(()=>book.value?{book:book.value.id,page:page.value}:undefined)
+const planned=computed(()=>props.episode?.pages??[])
+const plannedNumbers=computed(()=>new Set(planned.value.filter(p=>p.book===book.value?.id).map(p=>p.page)))
+const positionInPlan=computed(()=>here.value?planned.value.findIndex(p=>pageKey(p)===pageKey(here.value!)):-1)
+const assign=ref(false)
+watch([()=>props.episode,here],()=>{assign.value=positionInPlan.value>=0},{immediate:true})
+function openPage(p:PlannedPage){
+  if(here.value&&pageKey(p)===pageKey(here.value))return
+  if(!guard())return
+  work(async()=>{
+    if(!books.value.some(b=>b.id===p.book))await library()
+    const b=books.value.find(b=>b.id===p.book)
+    if(!b)throw new Error('找不到规划中的书籍，请检查书库')
+    await read(b,p.page)
+  })
+}
 const filtered=computed(()=>{
   const terms=query.value.toLowerCase().trim().split(/\s+/)
   return books.value.filter(b=>{
@@ -106,7 +124,7 @@ onMounted(()=>{
   window.addEventListener('beforeunload',prevent)
   work(async()=>{
     await library()
-    const target=props.resumeView?undefined:props.target
+    const target=props.startPage??(props.resumeView?undefined:props.target)
     const b=books.value.find(b=>b.id===(target?.book||localStorage.getItem(pref('book'))))
     if(b)await read(b,b.id===target?.book?target.page:resume(b))
   })
@@ -215,6 +233,7 @@ function useSuggestion(){
 }
 function transfer(kind:'new'|'append'|'replace'){
   const ids=kind==='replace'?[...selected.value]:incoming.value.map(b=>b.id)
+  const episode=kind==='new'&&assign.value&&props.episode?{id:props.episode.id,expected:props.episode.revision}:undefined
   if(!book.value||!ids.length||(kind==='replace'&&ids.length!==1))return
   if(kind==='replace'&&!confirm('仅替换当前镜头 '+props.target?.id+' 的关键帧？原文件和其他镜头不变。'))return
   if(kind==='append'&&!confirm('向「'+props.sceneTitle+'」末尾追加 '+ids.length+' 镜？'))return
@@ -222,7 +241,7 @@ function transfer(kind:'new'|'append'|'replace'){
     if(dirty.value)await save()
     const result=await request(url.value+'/shots','POST',{
       scene:props.sceneId,expectedLayout:props.revision,revision:latest.value.revision,
-      newScene:kind==='new',replace:kind==='replace'?props.target?.id:null,ids
+      newScene:kind==='new',replace:kind==='replace'?props.target?.id:null,ids,episode
     })
     emit('added',result.scene,result.ids[0])
   })
@@ -284,6 +303,8 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
 </script>
 <template>
 <header><ProjectNav :busy="loading" :dirty="dirty" :save="save"/><span>漫画分格</span>
+  <EpisodePlanner :active="episode" :here="here" :scene="sceneId" :disabled="loading" @use="emit('use',$event)"
+    @page="openPage" @scene="guard()&&emit('scene',$event)"/>
   <button :disabled="loading" @click="leave">{{sceneId?'返回镜头编排':'镜头编排与回收站'}}</button>
   <button :disabled="!book||loading" @click="comparing=true">对照阅读</button><i/>
   <small>{{loading?'本机处理中…':dirty?'本页有未保存的修改':notice||'本地书库'}}</small>
@@ -323,12 +344,17 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
       <small v-if="!filtered.length">未找到匹配的书籍</small>
     </div>
     <template v-if="book">
+      <div v-if="planned.length" class="row planned">
+        <button aria-label="本集上一页" :disabled="positionInPlan<=0" @click="openPage(planned[positionInPlan-1])">←</button>
+        <small>{{positionInPlan<0?'未选入本集':'本集 '+(positionInPlan+1)+' / '+planned.length}}</small>
+        <button aria-label="本集下一页" :disabled="positionInPlan===planned.length-1" @click="openPage(planned[positionInPlan+1])">{{positionInPlan<0?'首张':'→'}}</button>
+      </div>
       <h2>审核进度</h2>
       <small>{{done}} / {{book.pages}} 页已确认 · {{needsFix.length}} 页待修正</small>
       <progress :value="done" :max="book.pages"></progress>
       <button @click="nextPending">下一个未确认页 ›</button>
       <div class="row"><button v-for="n in needsFix" :key="n" @click="go(n)">P.{{n}}</button></div>
-      <div class="pages" :dir="rtl?'rtl':'ltr'"><button v-for="n in book.pages" :key="n" :class="[states[n],{here:page===n}]" @click="go(n)">{{n}}</button></div>
+      <div class="pages" :dir="rtl?'rtl':'ltr'"><button v-for="n in book.pages" :key="n" :class="[states[n],{here:page===n,inPlan:plannedNumbers.has(n)}]" :title="plannedNumbers.has(n)?'本集用页':undefined" @click="go(n)">{{n}}</button></div>
     </template>
   </section>
   <section v-if="!book" class="box welcome">
@@ -411,6 +437,7 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
         <label><input type="radio" v-model="scope" value="selected">仅选中（{{selected.length}}）</label>
       </div>
       <small>按阅读顺序加入，自动保存当前页。</small>
+      <label v-if="episode" class="assignment"><input type="checkbox" v-model="assign">新场景归入{{episodeTitle(episode)}}</label>
       <button class="solid" :disabled="!incoming.length||!ready" @click="transfer('new')">新建场景并加入 {{incoming.length}} 格</button>
       <button v-if="sceneId" :disabled="!incoming.length||!ready" @click="transfer('append')">追加 {{incoming.length}} 格到 {{sceneTitle}}</button>
       <button v-if="target" :disabled="selected.length!==1||!ready" @click="transfer('replace')">替换当前镜头 {{target.id.slice(0,5)}} 的关键帧</button>
@@ -423,6 +450,10 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
   @close="comparing=false;work(library)"/>
 </template>
 <style scoped>
+.planned{justify-content:space-between;background:#e9f3ed;padding:6px;border-radius:6px}
+.pages .inPlan{box-shadow:inset 0 -3px #bd8030}
+.assignment{display:flex;align-items:center;font-size:13px;cursor:pointer;overflow-wrap:anywhere}
+.assignment input{accent-color:var(--teal)}
 .scope label{display:flex;align-items:center;gap:3px;cursor:pointer;font-size:13px}
 .scope input{accent-color:var(--teal);margin:0}
 .reader{padding:12px 1.5vw}
