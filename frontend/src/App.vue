@@ -277,7 +277,7 @@ function submit(){
   :episode="episode" :startPage="startPage" @use="useEpisode" @scene="added"
   :sceneTitle="title" @scenes="scenes=$event" @back="back" @added="added"/>
 <template v-else>
-<header><ProjectNav :busy="busy"/><button :disabled="busy" @click="reading=true">漫画分格</button>
+<header><ProjectNav :busy="busy" :shot="active?.id"/><button :disabled="busy" @click="reading=true">漫画分格</button>
   <EpisodePlanner board :active="episode" :scene="currentScene" :disabled="busy" @use="useEpisode" @page="openPage" @scene="changeScene"/>
   <button :disabled="busy||!active" @click="comparing=true">对照阅读</button><span>镜头编排</span><i/>
   <small role="status">{{busy?'正在保存…':status}} · v{{scene.layoutRevision}}</small>

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import {ref} from 'vue'
+import AssetLibrary from './AssetLibrary.vue'
 import {goProject,session,projects,type Listing,type Project} from './projects'
-const props=defineProps<{busy:boolean,dirty?:boolean,save?:()=>Promise<void>}>()
+const props=defineProps<{busy:boolean,dirty?:boolean,save?:()=>Promise<void>,shot?:string}>()
 const current=session.project!
 const chooser=ref<HTMLDialogElement>(),warning=ref<HTMLDialogElement>()
 const items=ref<Project[]>([]),next=ref<Project>(),saving=ref(false),error=ref('')
@@ -29,6 +30,7 @@ async function saveAndGo(){
 <template>
 <button class="project" :title="current.name" :disabled="busy" aria-label="切换项目" @click="open">{{current.name}}　⌄</button>
 <button :disabled="busy" @click="choose()">项目中心</button>
+<AssetLibrary :disabled="busy" :shot="shot"/>
 <dialog ref="chooser" aria-label="切换项目">
   <div class="row"><h2>切换项目</h2><i/><button @click="chooser?.close()">取消</button></div>
   <div v-if="error" role="alert">{{error}}</div>

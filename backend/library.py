@@ -20,7 +20,7 @@ from pydantic import Field, model_validator
 
 from .store import Studio, StrictModel
 from .scene_names import Rename, rename, scene_list
-from . import books, comparison, episodes, mobi
+from . import assets, books, comparison, episodes, mobi
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".webp", ".png", ".bmp"}
 PDF_LOCK = threading.Lock()  # PDFium must not be called concurrently
@@ -118,6 +118,7 @@ class Library:
         self.migrate()
         with self.store.transaction(True) as db:
             episodes.setup(db)
+            assets.setup(db)
             db.execute("""CREATE TABLE IF NOT EXISTS book_info(
                        id TEXT PRIMARY KEY REFERENCES book(id), revision INTEGER, body TEXT)""")
 
@@ -264,8 +265,8 @@ class Library:
                 item.update(path=file.relative_to(root.resolve()).as_posix(),external=external)
         return detail
 
-    def commit_file(self, staged):
-        dest = self.sources/staged.name
+    def commit_file(self, staged, folder=None):
+        dest = (folder or self.sources)/staged.name
         if not dest.exists():
             staged.replace(dest)
         elif dest.is_symlink() or (staged.exists() and digest(dest)!=staged.stem):
@@ -277,6 +278,10 @@ class Library:
         suffix = Path(name).suffix.lower()
         if suffix not in IMAGE_TYPES | {".pdf",".mobi"}:
             raise HTTPException(422, "支持 PDF、图像型 MOBI、JPG、PNG、BMP 和 WebP")
+        return name, Library.stage_content(folder, stream, suffix)
+
+    @staticmethod
+    def stage_content(folder, stream, suffix=""):
         temp = Path(folder)/"upload.part"
         checksum = hashlib.sha256()
         with temp.open("xb") as out:
@@ -285,7 +290,7 @@ class Library:
                     raise HTTPException(413,"单文件请控制在 1 GB 内")
                 checksum.update(block)
                 out.write(block)
-        return name,temp.replace(Path(folder)/(checksum.hexdigest()+suffix))
+        return temp.replace(Path(folder)/(checksum.hexdigest()+suffix))
 
     def copy_source(self, bid, expected):
         with self.store.transaction() as db:

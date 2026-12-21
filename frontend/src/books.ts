@@ -1,4 +1,3 @@
-import {apiRoot} from './projects'
 import {request} from './layout'
 
 export type Book={id:string,title:string,pages:number,kind:string,revision:number,external:boolean,
@@ -30,8 +29,5 @@ export async function importBook(source:string|File[],reference=false):Promise<{
   }
   const form=new FormData()
   for(const file of source)form.append('files',file,file.webkitRelativePath||file.name)
-  const response=await fetch(apiRoot+'books?reference='+reference,{method:'POST',headers:{'X-Studio':'1'},body:form})
-  const result=await response.json()
-  if(!response.ok)throw new Error(typeof result.detail==='string'?result.detail:'导入失败，请检查格式或文件数量')
-  return result
+  return request('books?reference='+reference,'POST',form)
 }
