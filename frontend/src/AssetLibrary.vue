@@ -6,10 +6,11 @@ import {takeFiles} from './books'
 import Still from './Still.vue'
 
 defineProps<{disabled:boolean,shot?:string}>()
+const emit=defineEmits<{closed:[]}>()
 const kinds=['角色','造型','音色','背景','画风','道具','其他'] as const
 type Kind=typeof kinds[number]
 type Attachment={name:string,key:string,file?:File}
-type Item={id:string,revision:number,kind:Kind,name:string,owner:string,note:string,files:Attachment[]}
+export type Item={id:string,revision:number,kind:Kind,name:string,owner:string,note:string,files:Attachment[]}
 const blank=(kind:Kind='角色',owner=''):Item=>({id:'',revision:0,kind,name:'',owner,note:'',files:[]})
 const picker=ref<HTMLInputElement>()
 const dialog=ref<HTMLDialogElement>(),zoom=ref<HTMLDialogElement>(),large=ref('')
@@ -75,6 +76,7 @@ function close(){
   release()
   opened.value=false
   dialog.value?.close()
+  emit('closed')
 }
 async function run(action:()=>Promise<void>){
   if(busy.value)return

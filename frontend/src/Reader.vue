@@ -231,17 +231,19 @@ function useSuggestion(){
   if(compare.value===null)return
   apply(clone(compare.value));compare.value=null;previous.value=0
 }
-function transfer(kind:'new'|'append'|'replace'){
+function transfer(kind:'new'|'append'|'replace'|'supplement'){
   const ids=kind==='replace'?[...selected.value]:incoming.value.map(b=>b.id)
   const episode=kind==='new'&&assign.value&&props.episode?{id:props.episode.id,expected:props.episode.revision}:undefined
   if(!book.value||!ids.length||(kind==='replace'&&ids.length!==1))return
   if(kind==='replace'&&!confirm('仅替换当前镜头 '+props.target?.id+' 的关键帧？原文件和其他镜头不变。'))return
   if(kind==='append'&&!confirm('向「'+props.sceneTitle+'」末尾追加 '+ids.length+' 镜？'))return
+  if(kind==='supplement'&&!confirm('将 '+ids.length+' 格关联到当前镜头？主关键帧和镜头数量保持不变。'))return
   work(async()=>{
     if(dirty.value)await save()
     const result=await request(url.value+'/shots','POST',{
       scene:props.sceneId,expectedLayout:props.revision,revision:latest.value.revision,
-      newScene:kind==='new',replace:kind==='replace'?props.target?.id:null,ids,episode
+      newScene:kind==='new',replace:kind==='replace'?props.target?.id:null,ids,episode,
+      supplement:kind==='supplement'?props.target?.id:null
     })
     emit('added',result.scene,result.ids[0])
   })
@@ -440,6 +442,7 @@ function tool(next:typeof mode.value){mode.value=next;visible.value=true}
       <label v-if="episode" class="assignment"><input type="checkbox" v-model="assign">新场景归入{{episodeTitle(episode)}}</label>
       <button class="solid" :disabled="!incoming.length||!ready" @click="transfer('new')">新建场景并加入 {{incoming.length}} 格</button>
       <button v-if="sceneId" :disabled="!incoming.length||!ready" @click="transfer('append')">追加 {{incoming.length}} 格到 {{sceneTitle}}</button>
+      <button v-if="target" :disabled="!incoming.length||!ready" @click="transfer('supplement')">给当前镜头补充 {{incoming.length}} 格</button>
       <button v-if="target" :disabled="selected.length!==1||!ready" @click="transfer('replace')">替换当前镜头 {{target.id.slice(0,5)}} 的关键帧</button>
     </section>
   </template>

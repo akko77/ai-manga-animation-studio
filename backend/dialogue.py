@@ -159,7 +159,7 @@ def save(store, edit):
 def context(db):
     titles = {s["id"]:s["title"] for s in scene_list(db)}
     shots = []
-    cards = {sid:(book or "sample",page) for sid,book,page in db.execute(
+    cards = {sid:(book or ("sample" if page else ""),page) for sid,book,page in db.execute(
         "SELECT id,json_extract(content,'$.book'),json_extract(content,'$.page') FROM shot")}
     for scene, body in db.execute("SELECT id,body FROM scene"):
         if scene in titles:

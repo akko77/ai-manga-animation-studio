@@ -184,6 +184,10 @@ test('optional local PDF and image MOBI comparison',async({page})=>{
   await page.locator('.tools [title="适应宽度"]').click()
   await click('＋')
   const viewport=page.locator('.viewport')
+  await viewport.locator('img').evaluate(async element=>{
+    await (element as HTMLImageElement).decode()
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+  })
   await viewport.evaluate(el=>el.scrollTo(70,125))
   expect(await viewport.evaluate(el=>[el.scrollLeft,el.scrollTop])).toEqual([70,125])
   await click('对照阅读')

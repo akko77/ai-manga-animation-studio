@@ -7,7 +7,7 @@ import Still from './Still.vue'
 
 import BookPicker from './BookPicker.vue'
 import {importBook,pickBook,takeFiles,type Book} from './books'
-type Position={id:string,book:string,page:number}
+type Position={id:string,book:string,page:number,index:number}
 type Pair={owner:string,page:number,reference:string,target:number,category:string,note:string}
 type Mark={id:string,reference:string,target:number,label:string,note:string,zoom:number,x:number,y:number}
 const props=defineProps<{mainId:string,startPage:number,positions?:Position[],shotIndex?:number}>()
@@ -160,7 +160,7 @@ onMounted(()=>{
     <div class="row" v-if="positions">
       <button :disabled="shot===0||busy" @click="switchShot(shot-1)">上一镜</button>
       <Still class="shot" :asset="positions[shot].id" alt="当前镜头"/>
-      <span>第 {{number(shot)}} 镜</span>
+      <span>第 {{number(positions[shot].index)}} 镜</span>
       <button :disabled="shot===positions.length-1||busy" @click="switchShot(shot+1)">下一镜</button>
     </div>
     <i/>

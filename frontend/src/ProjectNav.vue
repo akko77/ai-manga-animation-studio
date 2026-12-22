@@ -4,7 +4,7 @@ import AssetLibrary from './AssetLibrary.vue'
 import DialogueDesk from './DialogueDesk.vue'
 import type {PlannedPage} from './episodes'
 import {goProject,session,projects,type Listing,type Project} from './projects'
-const props=defineProps<{busy:boolean,dirty?:boolean,save?:()=>Promise<void>,shot?:string,here?:PlannedPage}>()
+const props=defineProps<{busy:boolean,dirty?:boolean,save?:()=>Promise<void>,shot?:string,here?:PlannedPage,original?:boolean}>()
 const lines=ref(false)
 const current=session.project!
 const chooser=ref<HTMLDialogElement>(),warning=ref<HTMLDialogElement>()
@@ -33,7 +33,7 @@ async function saveAndGo(){
 <template>
 <button class="project" :title="current.name" :disabled="busy" aria-label="切换项目" @click="open">{{current.name}}　⌄</button>
 <button :disabled="busy" @click="choose()">项目中心</button>
-<AssetLibrary :disabled="busy" :shot="shot"/>
+<AssetLibrary :disabled="busy" :shot="original?undefined:shot"/>
 <button :disabled="busy" @click="lines=true">台词管理</button>
 <Teleport to="body">
   <DialogueDesk v-if="lines" :here="here" :shot="shot" @close="lines=false"/>

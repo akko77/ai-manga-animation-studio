@@ -43,7 +43,7 @@ def check_page(db, book, page):
 
 def preview_pages(db):
     return [p for p, in db.execute("""SELECT DISTINCT json_extract(content,'$.page') FROM shot
-            WHERE json_extract(content,'$.book') IS NULL ORDER BY 1""") if isinstance(p,int)]
+            WHERE json_extract(content,'$.book') IS NULL ORDER BY 1""") if isinstance(p,int) and p>0]
 
 
 def link(store, pair):

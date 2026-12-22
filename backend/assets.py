@@ -12,6 +12,7 @@ from PIL import Image
 from pydantic import Field, ValidationError
 
 from .store import StrictModel
+from . import materials
 
 
 class Draft(StrictModel):
@@ -98,6 +99,8 @@ def save(lib, draft, uploads, folder):
         files = {f["key"]: f for f in old if f["key"] in draft.keep}
         if set(draft.keep) != files.keys():
             raise HTTPException(422, "附件与原资料不符")
+        if draft.id:
+            materials.protect(db,draft.id,files.keys() | pending.keys())
         for digest, info in pending.items():
             dest = file_path(lib, digest).parent
             dest.mkdir(exist_ok=True)
@@ -136,6 +139,7 @@ def routes(resolve):
     def remove(uid: str, expected: int, lib=Depends(resolve)):
         with lib.store.transaction(True) as db:
             current(db, uid, expected)
+            materials.protect(db,uid)
             if db.execute("SELECT 1 FROM dialogue WHERE role=?", (uid,)).fetchone():
                 raise HTTPException(409, "请先在台词中更换发声者，归档台词也会保留关联")
             if db.execute("SELECT 1 FROM catalog_item WHERE owner=?", (uid,)).fetchone():

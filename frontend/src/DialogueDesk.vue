@@ -28,7 +28,7 @@ const volume=computed(()=>data.value.books.find(b=>b.id===book.value))
 const sample=computed(()=>book.value==='sample')
 const here=computed(()=>({book:book.value,page:page.value}))
 const src=computed(()=>!book.value?'':sample.value?apiRoot+'media/p'+page.value:apiRoot+'books/'+book.value+'/'+page.value+'/image')
-const pageShots=computed(()=>data.value.shots.filter(s=>samePage(s)))
+const pageShots=computed(()=>data.value.shots.filter(s=>samePage(s)||!s.page&&!book.value))
 const booksById=computed(()=>new Map(data.value.books.map(b=>[b.id,b.title])))
 const pageName=(p:PlannedPage)=>(booksById.value.get(p.book)||'示例')+' · P'+p.page
 const samePage=(p:PlannedPage)=>p.book===book.value&&p.page===page.value
@@ -199,10 +199,10 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',prevent))
       </PageView>
       <div v-if="pageShots.length" class="shot">
         <select aria-label="台词参考镜头" :value="shot" @change="go(here,($event.target as HTMLSelectElement).value)">
-          <option value="">选择本页镜头 · {{pageShots.length}}</option>
+          <option value="">{{book?'选择本页镜头':'选择原创补镜'}} · {{pageShots.length}}</option>
           <option v-for="s in pageShots" :key="s.id" :value="s.id">{{s.title}}</option>
         </select>
-        <Still v-if="shot" :asset="shot" alt="参考镜头"/>
+        <Still v-if="shot&&book" :asset="shot" alt="参考镜头"/>
       </div>
     </div>
 

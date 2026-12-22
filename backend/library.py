@@ -20,7 +20,7 @@ from pydantic import Field, model_validator
 
 from .store import Studio, StrictModel
 from .scene_names import Rename, rename, scene_list
-from . import assets, books, comparison, dialogue, episodes, mobi
+from . import assets, books, comparison, dialogue, episodes, materials, mobi, prompts
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".webp", ".png", ".bmp"}
 PDF_LOCK = threading.Lock()  # PDFium must not be called concurrently
@@ -66,6 +66,7 @@ class Transfer(StrictModel):
     scene: str
     ids: list[str] = Field(min_length=1, max_length=250)
     replace: str | None = None
+    supplement: str | None = None
     newScene: bool = False
     episode: episodes.Assignment | None = None
 
@@ -120,6 +121,8 @@ class Library:
             episodes.setup(db)
             assets.setup(db)
             dialogue.setup(db)
+            materials.setup(db)
+            prompts.setup(db)
             db.execute("""CREATE TABLE IF NOT EXISTS book_info(
                        id TEXT PRIMARY KEY REFERENCES book(id), revision INTEGER, body TEXT)""")
 
@@ -395,6 +398,8 @@ class Library:
         return {"revision":rev+1}
 
     def transfer(self,bid,n,body):
+        if body.supplement and (body.newScene or body.replace):
+            raise HTTPException(422,"补充来源不能同时新建或替换")
         if body.episode and not body.newScene:
             raise HTTPException(422,"请在剧集规划中调整已有场景的归属")
         if body.replace and (len(body.ids)!=1 or body.newScene):
@@ -434,14 +439,20 @@ class Library:
             version,layout=self.store.current(db,scene)
             if not body.newScene:
                 self.store.check(version,body.expectedLayout)
+            order = {b["id"]:i for i,b in enumerate(boxes,1)}
+            cards = [dict(book=bid,page=n,crop=token,panel=box.model_dump(),sourceRevision=rev,
+                          source=f"{title} · P.{n} · 格 {order[box.id]:02}",region=f"第 {order[box.id]:02} 格",
+                          pageKey=f"{bid}-{n}") for box,token in entries]
+            if body.supplement:
+                if not any(s["id"]==body.supplement for s in layout["shots"]):
+                    raise HTTPException(404,"找不到目标镜头")
+                materials.add_panels(db,scene,body.supplement,cards)
+                return dict(scene=scene,ids=[body.supplement])
             ids=[]
-            for box,token in entries:
+            for card in cards:
                 sid=body.replace or "M"+key()[:10]
                 ids.append(sid)
-                order=next(i+1 for i,b in enumerate(boxes) if b["id"]==box.id)
-                card=dict(id=sid,source=f"{title} · P.{n} · 格 {order:02}",page=n,
-                          book=bid,pageKey=f"{bid}-{n}",sourceRevision=rev,crop=token,
-                          panel=box.model_dump(),region=f"第 {order:02} 格")
+                card["id"]=sid
                 focus=json.dumps(dict(x=50,y=50,mode="cover"))
                 if body.replace:
                     if not any(s["id"]==sid for s in layout["shots"]):

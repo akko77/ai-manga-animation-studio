@@ -9,6 +9,8 @@ import type {Scene,Layout,Focus,Group} from './layout'
 import Still from './Still.vue'
 import Reader from './Reader.vue'
 import CompareReader from './CompareReader.vue'
+import ShotMaterials from './ShotMaterials.vue'
+import PromptDesk from './PromptDesk.vue'
 import SceneTools,{type SceneInfo} from './SceneTools.vue'
 
 const comparing=ref(false)
@@ -73,6 +75,10 @@ const groups=computed(()=>scene.value.groups.map(g=>({...g,span:rangeOf(scene.va
 const selected=ref(localStorage.getItem(pref('selected'))||'')
 const index=computed(()=>shots.value.findIndex(s=>s.id===selected.value))
 const active=computed(()=>cards.value[selected.value])
+const comparable=computed(()=>shots.value.flatMap((s,i)=>{
+  const c=cards.value[s.id]
+  return c.page?[{id:s.id,book:c.book||'sample',page:c.page,index:i}]:[]
+}))
 const group=computed(()=>groups.value.find(g=>g.id===shots.value[index.value]?.groupId))
 const groupName=(id:string|null)=>groups.value.find(g=>g.id===id)?.label??'未分组'
 const shotTitle=(i:number)=>cards.value[shots.value[i].id].title||'镜头 '+number(i)
@@ -109,6 +115,13 @@ async function run(work:()=>Promise<unknown>,msg:string){
   finally {busy.value=false}
 }
 const reload=()=>changeScene(currentScene.value)
+function insertOriginal(){
+  if(!confirm(selected.value?'在当前镜头后插入一个没有原格的镜头？':'在本场景添加一个没有原格的镜头？'))return
+  run(async()=>{
+    const result=await request(api+'original?expected='+scene.value.layoutRevision+'&after='+encodeURIComponent(selected.value),'POST')
+    selected.value=result.id
+  },'已添加原创补镜，可在本镜素材中填写说明')
+}
 onMounted(reload)
 function back(){
   startPage.value=undefined
@@ -277,9 +290,9 @@ function submit(){
   :episode="episode" :startPage="startPage" @use="useEpisode" @scene="added"
   :sceneTitle="title" @scenes="scenes=$event" @back="back" @added="added"/>
 <template v-else>
-<header><ProjectNav :busy="busy" :shot="active?.id"/><button :disabled="busy" @click="reading=true">漫画分格</button>
+<header><ProjectNav :busy="busy" :shot="active?.id" :original="!active?.page"/><button :disabled="busy" @click="reading=true">漫画分格</button>
   <EpisodePlanner board :active="episode" :scene="currentScene" :disabled="busy" @use="useEpisode" @page="openPage" @scene="changeScene"/>
-  <button :disabled="busy||!active" @click="comparing=true">对照阅读</button><span>镜头编排</span><i/>
+  <button :disabled="busy||!active?.page" @click="comparing=true">对照阅读</button><span>镜头编排</span><i/>
   <small role="status">{{busy?'正在保存…':status}} · v{{scene.layoutRevision}}</small>
   <button id="undo" :disabled="!scene.undoId||busy" @click="undo">↶ 撤销编排</button>
   <button class="accent" :disabled="busy||!shots.length" @click="snapshot">保存顺序快照</button>
@@ -295,6 +308,7 @@ function submit(){
   </template>
   <SceneTools :scenes="visibleScenes" :active="currentScene" :busy="busy" @choose="changeScene" @renamed="renamed" @remove="open('删除场景')" @trash="showTrash"/>
   <small>{{shots.length}} 镜 · {{groups.length}} 组</small>
+  <button :disabled="busy" @click="insertOriginal">＋ 原创补镜</button>
     <i/><small>拖动 ⠿ 换序　·　← → 切镜　·　Alt + ← → 移动</small></div>
   <div v-else class="box row">
     <h2>暂无场景</h2><span>从漫画分格新建场景，或从回收站恢复。</span>
@@ -308,7 +322,8 @@ function submit(){
         ⠿ {{number(i)}} <i/> {{s.id.slice(0,5)}}
       </div>
       <button class="thumb" :disabled="busy" @keydown="nav($event,i)" @click="select(s.id)">
-        <Still :key="cards[s.id].crop" :asset="s.id" :alt="s.id" :focus="cards[s.id].focus"/>
+        <Still v-if="cards[s.id].page" :key="cards[s.id].crop" :asset="s.id" :alt="s.id" :focus="cards[s.id].focus"/>
+        <div v-else class="missing">原创补镜</div>
         <span>{{shotTitle(i)}}</span>
       </button>
       <small :title="groupName(s.groupId)">{{groupName(s.groupId)}}</small>
@@ -317,19 +332,26 @@ function submit(){
   <div v-if="currentScene&&!shots.length" class="box">暂无镜头。可以从漫画分格追加，或从回收站恢复。 <button :disabled="busy" @click="showTrash">回收站</button></div>
   <div v-else-if="active" class="workspace">
     <section class="box original">
-      <div class="row"><h2>原作上下文</h2><i/><small>P.{{active.page}}</small>
+      <div class="row"><h2>原作上下文</h2><i/><small v-if="active.page">P.{{active.page}}</small>
         <button v-if="active.book" @click="reading=true">查看原页</button></div>
-      <Still :asset="active.pageKey||'p'+active.page" alt="漫画整页"/>
+      <Still v-if="active.page" :asset="active.pageKey||'p'+active.page" alt="漫画整页"/>
+      <p v-else class="detail">原创补镜没有漫画原页。可从「漫画分格」补充来源或替换主关键帧。</p>
     </section>
     <section class="box center">
       <div class="row"><small>{{active.id}}</small><h2>{{shotTitle(index)}}</h2><i/><small>{{active.region}}</small></div>
-      <div class="stage"><Still :asset="selected" :alt="shotTitle(index)"/></div>
-      <small>{{active.source}}</small>
+      <div class="stage">
+        <Still v-if="active.page" :asset="selected" :alt="shotTitle(index)"/>
+        <div v-else class="missing"><h2>原创补镜</h2>可直接添加台词和参考素材</div>
+      </div>
+      <div class="row"><small>{{active.source}}</small><i/>
+        <ShotMaterials :scene="currentScene" :layout="scene" :index="index" :busy="busy" @select="select" @reader="reading=true"/>
+        <PromptDesk :scene="currentScene" :layout="scene" :index="index" :busy="busy" @select="select"/>
+      </div>
       <div class="row buttons">
         <button id="left" :disabled="busy||index===0" @click="move(index-1)">← 左移</button>
         <button id="right" :disabled="busy||index===shots.length-1" @click="move(index+1)">右移 →</button>
         <button :disabled="busy" @click="move(index,true)">移至…</button>
-        <button :disabled="busy" @click="focus={...active.focus};open('调整缩略图')">调整缩略图</button>
+        <button :disabled="busy||!active.page" @click="focus={...active.focus};open('调整缩略图')">调整缩略图</button>
         <button class="danger" :disabled="busy||group?.locked" :title="group?.locked?'请先解锁组界':''" @click="open('删除镜头')">删除镜头</button>
       </div>
       <div class="detail"><small>所在动作组</small><h2>{{group?.label??'未分组'}} {{group?.locked?' · 已锁定':''}}</h2>
@@ -425,7 +447,6 @@ function submit(){
   </form>
 </dialog>
 <CompareReader v-if="comparing && active" :main-id="active.book||'sample'" :start-page="active.page"
-  :positions="shots.map(s=>({id:s.id,book:cards[s.id].book||'sample',page:cards[s.id].page}))"
-  :shot-index="index" @close="comparing=false"/>
+  :positions="comparable" :shot-index="comparable.findIndex(s=>s.id===selected)" @close="comparing=false"/>
 </template>
 </template>
