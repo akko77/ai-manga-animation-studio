@@ -63,10 +63,14 @@ def test_template_is_local_and_versioned(project):
     url=root+"/prompt-templates"
     item=dict(name="场景",text="\n{{画面人物}}\n",expected=0)
     t=c.post(url,json=item).json()
+    assert t["kind"]=="镜头正文"
+    assert c.post(url,json=dict(item,kind="非法")).status_code==422
     other="/api/p/"+c.post("/api/projects",json={"name":"B"}).json()["id"]
-    change=dict(item,id=t["id"],expected=1,text="new")
+    assert c.get(other+"/prompt-templates").json()==[]
+    change=dict(item,id=t["id"],expected=1,text="new",kind="每镜结尾")
     assert c.post(other+"/prompt-templates",json=change).status_code==404
     assert c.post(url,json=change).is_success
+    assert c.get(url).json()==[dict(t,kind="每镜结尾",text="new",revision=2)]
     assert c.post(url,json=change).status_code==409
     assert c.delete(url+"/"+t["id"]+"?expected=1").status_code==409
     assert c.delete(url+"/"+t["id"]+"?expected=2").is_success

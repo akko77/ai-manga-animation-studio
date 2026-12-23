@@ -2,7 +2,7 @@
 import {computed, onMounted, onBeforeUnmount, ref, nextTick,watch} from 'vue'
 import EpisodePlanner from './EpisodePlanner.vue'
 import {episodeTitle,pageKey,type Episode,type PlannedPage} from './episodes'
-import {request,number,type Card} from './layout'
+import {request,number,type Card,type Box} from './layout'
 import ProjectNav from './ProjectNav.vue'
 import {apiRoot,pref,session} from './projects'
 import CompareReader from './CompareReader.vue'
@@ -12,7 +12,6 @@ import type {SceneInfo} from './SceneTools.vue'
 import {description,importBook,pickBook,takeFiles,type Book} from './books'
 const comparing=ref(false)
 
-type Box={id:string,x:number,y:number,r:number,b:number}
 type Status='pending'|'fix'|'done'
 type Version={revision:number,status:Status,boxes:Box[]}
 const props=defineProps<{sceneId:string,sceneTitle:string,resumeView?:boolean,target?:Card,revision:number,episode?:Episode,startPage?:PlannedPage}>()

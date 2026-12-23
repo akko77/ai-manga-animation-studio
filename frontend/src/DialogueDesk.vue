@@ -11,7 +11,7 @@ import CompareReader from './CompareReader.vue'
 
 type Shot=PlannedPage & {id:string,title:string}
 type Text={language:string,text:string}
-type Line=Text & {kind:string,role:string,speaker:string,offscreen:boolean,emotion:string,note:string,
+export type Line=Text & {kind:string,role:string,speaker:string,offscreen:boolean,emotion:string,note:string,
   subtitle:string,translations:Text[],pages:PlannedPage[],shots:string[]}
 type Entry={id:string,revision:number,position:number|null,archived:boolean,line:Line,
   first:number,last:number,source:string|null}

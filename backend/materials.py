@@ -155,6 +155,15 @@ def original(store, scene, expected, after):
         return {"id":uid}
 
 
+def linked_lines(db, active):
+    lines = {}
+    for raw, in db.execute("SELECT body FROM dialogue WHERE archived=0 ORDER BY position"):
+        line = json.loads(raw)
+        for sid in active.intersection(line["shots"]):
+            lines.setdefault(sid,[]).append(line)
+    return lines
+
+
 def routes(resolve):
     api = APIRouter(prefix="/scenes/{scene}")
 
@@ -173,12 +182,7 @@ def routes(resolve):
             for scope in scopes.values():
                 settings = scope["settings"]
                 settings["panels"] = [{k:p[k] for k in Panel.model_fields} for p in settings["panels"]]
-            lines = {}
-            for raw, in db.execute("SELECT body FROM dialogue WHERE archived=0 ORDER BY position"):
-                line = json.loads(raw)
-                for sid in active.intersection(line["shots"]):
-                    lines.setdefault(sid,[]).append(line)
-            return dict(layout=layout,scopes=scopes,lines=lines)
+            return dict(layout=layout,scopes=scopes,lines=linked_lines(db,active))
 
     @api.put("/materials/{target}")
     def update(scene: str, target: str, body: Edit, lib=Depends(resolve)):

@@ -3,17 +3,16 @@ import {computed,onBeforeUnmount,ref} from 'vue'
 import {apiRoot} from './projects'
 import {number,request,type Scene} from './layout'
 import AssetLibrary,{type Item} from './AssetLibrary.vue'
-import DialogueDesk from './DialogueDesk.vue'
+import DialogueDesk,{type Line} from './DialogueDesk.vue'
 import Still from './Still.vue'
 
-const props=defineProps<{scene:string,layout:Scene,index:number,busy:boolean}>()
-const emit=defineEmits<{select:[id:string],reader:[]}>()
+const props=defineProps<{scene:string,layout:Scene,index:number,busy:boolean,fixed?:boolean}>()
+const emit=defineEmits<{select:[id:string],reader:[],closed:[]}>()
 type Person={role:string,visible:boolean,look:string,voice:string,voiceFile:string}
 type Usage={use:string,note:string}
 type Reference=Usage & {asset:string,file:string}
 type Panel=Usage & {crop:string,source:string}
 type Settings={people:Person[],refs:Reference[],hidden:string[],panels:Panel[],note:string}
-type Line={role:string,speaker:string,text:string,emotion:string,offscreen:boolean,kind:string}
 export type MaterialState={layout:number,scopes:Record<string,{revision:number,settings:Settings}>,lines:Record<string,Line[]>}
 const blank=():Settings=>({people:[],refs:[],hidden:[],panels:[],note:''})
 const dialog=ref<HTMLDialogElement>(),zoom=ref<HTMLDialogElement>(),editor=ref<HTMLElement>()
@@ -97,6 +96,7 @@ function close(read=false){
   opened.value=false
   window.removeEventListener('beforeunload',prevent)
   if(read)emit('reader')
+  emit('closed')
 }
 onBeforeUnmount(()=>window.removeEventListener('beforeunload',prevent))
 async function work(fn:()=>Promise<void>){
@@ -111,11 +111,12 @@ async function load(){
   if(data.layout!==props.layout.layoutRevision)throw new Error('编排已更新，请关闭并刷新工作台')
   state.value=data;catalog.value=assets
 }
-function open(){
-  shared.value=false;opened.value=false
+defineExpose({open})
+function open(sceneMode=false){
+  shared.value=sceneMode;opened.value=false
   dialog.value?.showModal()
   window.addEventListener('beforeunload',prevent)
-  work(async()=>{await load();reset(sid.value);opened.value=true})
+  work(async()=>{await load();reset(scope.value);opened.value=true})
 }
 function save(){
   work(async()=>{
@@ -145,12 +146,15 @@ function refresh(){
 }
 </script>
 <template>
-<button class="solid" :disabled="busy" @click="open">本镜素材</button>
+<button v-if="fixed" class="solid" :disabled="busy" @click="open(true)">场景素材</button>
+<button :disabled="busy" @click="open()">{{fixed?'编辑素材与台词':'本镜素材'}}</button>
 <dialog ref="dialog" class="materials" aria-label="镜头与素材" @cancel.prevent="close()" @keydown.stop>
   <div class="row head">
-    <h2>镜头与素材</h2><small>第 {{number(index)}} 镜 / {{layout.shots.length}}</small>
-    <button :disabled="pending||!opened||index===0" @click="change(layout.shots[index-1].id)">上一镜</button>
-    <button :disabled="pending||!opened||index===layout.shots.length-1" @click="change(layout.shots[index+1].id)">下一镜</button>
+    <h2>{{shared?'场景素材':'镜头与素材'}}</h2><small>{{shared?'全场 · '+layout.shots.length+' 镜':'第 '+number(index)+' 镜 / '+layout.shots.length}}</small>
+    <template v-if="!fixed&&!shared">
+      <button :disabled="pending||!opened||index===0" @click="change(layout.shots[index-1].id)">上一镜</button>
+      <button :disabled="pending||!opened||index===layout.shots.length-1" @click="change(layout.shots[index+1].id)">下一镜</button>
+    </template>
     <i/>
     <AssetLibrary :disabled="pending||!opened" :shot="active.page?sid:undefined" @closed="refresh"/>
     <button :disabled="pending||!opened" @click="dialogue=true">编辑本镜台词</button>
@@ -164,7 +168,7 @@ function refresh(){
       </button>
       <div v-else class="missing"><h2>原创补镜</h2>尚无主关键帧</div>
       <small>{{active.source}}</small>
-      <button @click="close(true)">去漫画分格补充来源</button>
+      <button v-if="!fixed&&!shared" @click="close(true)">去漫画分格补充来源</button>
       <h2>本镜台词 · {{lines.length}}</h2>
       <small v-if="!lines.length">从「编辑本镜台词」录入或关联。</small>
       <div class="speech" v-for="(l,i) in lines" :key="i">
@@ -177,8 +181,8 @@ function refresh(){
     </div>
     <div class="edit">
       <div class="row switch">
-        <button :class="{solid:!shared}" @click="shared&&change(sid)">本镜设置</button>
         <button :class="{solid:shared}" @click="!shared&&change('')">场景默认</button>
+        <button :class="{solid:!shared}" @click="shared&&change(sid)">本镜设置</button>
         <i/><small v-if="dirty">未保存</small>
       </div>
       <section ref="editor">
@@ -190,7 +194,7 @@ function refresh(){
           </select>
           <button :disabled="!role" @click="addPerson(role,true)">＋ 添加角色</button>
         </div>
-        <small>{{shared?'默认造型与音色供本场各镜使用，不会让角色自动出镜。':'画外发声者可以不勾选「出现在画面」。发声者以台词为准。'}}</small>
+        <small>{{shared?'一次设置全场人设、造型和音色。生成批次时勾选需要的参考，无需逐镜指定出场。':'画外发声者可以不勾选「出现在画面」。发声者以台词为准。'}}</small>
         <div class="person" v-for="(p,i) in draft.people" :key="p.role">
           <div class="row">
             <b>{{name(p.role)}}</b>

@@ -2,14 +2,15 @@ import {apiRoot} from './projects'
 export type Group = {id:string, name:string, note:string, locked:boolean}
 export type Shot = {id:string, groupId:string|null}
 export type Focus = {mode:'cover'|'contain',x:number,y:number}
+export type Box = {id:string,x:number,y:number,r:number,b:number}
 export type Card = {id:string, title?:string, page:number, source:string, region:string,
-  book?:string,pageKey?:string,crop?:string,
+  book?:string,pageKey?:string,crop?:string,panel?:Box,
   sourceLinkId:string, focusRevision:number, focus:Focus}
 export type Layout = {shots:Shot[],groups:Group[]}
 export type Scene = Layout & {cards:Card[],layoutRevision:number,undoId:string|null,
   snapshots:{id:number,revision:number,created:string,shots:Shot[]}[]}
 
-export const number = (n:number)=>String(n+1).padStart(2,'0')
+export {number} from './format'
 export function copy(scene:Scene):Layout {
   return {shots:scene.shots.map(s=>({...s})),groups:scene.groups.map(g=>({...g}))}
 }

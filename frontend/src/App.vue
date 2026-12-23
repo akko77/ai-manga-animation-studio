@@ -11,9 +11,13 @@ import Reader from './Reader.vue'
 import CompareReader from './CompareReader.vue'
 import ShotMaterials from './ShotMaterials.vue'
 import PromptDesk from './PromptDesk.vue'
+import GenerationDesk from './GenerationDesk.vue'
 import SceneTools,{type SceneInfo} from './SceneTools.vue'
 
 const comparing=ref(false)
+const workbench=ref<InstanceType<typeof PromptDesk>>()
+const materials=ref<InstanceType<typeof ShotMaterials>>()
+const generation=ref<InstanceType<typeof GenerationDesk>>()
 const reading=ref(false)
 const restoring=ref(localStorage.getItem(pref('view'))==='reader')
 watch(reading,value=>localStorage.setItem(pref('view'),value?'reader':'board'))
@@ -309,6 +313,9 @@ function submit(){
   <SceneTools :scenes="visibleScenes" :active="currentScene" :busy="busy" @choose="changeScene" @renamed="renamed" @remove="open('删除场景')" @trash="showTrash"/>
   <small>{{shots.length}} 镜 · {{groups.length}} 组</small>
   <button :disabled="busy" @click="insertOriginal">＋ 原创补镜</button>
+  <button v-if="active" :disabled="busy" @click="materials?.open(true)">场景素材</button>
+  <button v-if="active" class="accent" :disabled="busy" @click="workbench?.open()">分镜工作台</button>
+  <GenerationDesk ref="generation" v-if="shots.length" :busy="busy" :scene="currentScene" :layout="scene" :index="index"/>
     <i/><small>拖动 ⠿ 换序　·　← → 切镜　·　Alt + ← → 移动</small></div>
   <div v-else class="box row">
     <h2>暂无场景</h2><span>从漫画分格新建场景，或从回收站恢复。</span>
@@ -344,8 +351,9 @@ function submit(){
         <div v-else class="missing"><h2>原创补镜</h2>可直接添加台词和参考素材</div>
       </div>
       <div class="row"><small>{{active.source}}</small><i/>
-        <ShotMaterials :scene="currentScene" :layout="scene" :index="index" :busy="busy" @select="select" @reader="reading=true"/>
-        <PromptDesk :scene="currentScene" :layout="scene" :index="index" :busy="busy" @select="select"/>
+        <ShotMaterials ref="materials" :scene="currentScene" :layout="scene" :index="index" :busy="busy" @select="select" @reader="reading=true"/>
+        <PromptDesk ref="workbench" :scene="currentScene" :title="title" :layout="scene" :index="index" :busy="busy"
+          :episode="episode?.scenes.includes(currentScene)?episode:undefined" @select="select" @assemble="generation?.open(true)"/>
       </div>
       <div class="row buttons">
         <button id="left" :disabled="busy||index===0" @click="move(index-1)">← 左移</button>

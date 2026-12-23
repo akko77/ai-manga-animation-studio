@@ -20,7 +20,7 @@ from pydantic import Field, model_validator
 
 from .store import Studio, StrictModel
 from .scene_names import Rename, rename, scene_list
-from . import assets, books, comparison, dialogue, episodes, materials, mobi, prompts
+from . import assets, books, comparison, dialogue, episodes, exports, generation, materials, mobi, prompts
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".webp", ".png", ".bmp"}
 PDF_LOCK = threading.Lock()  # PDFium must not be called concurrently
@@ -123,6 +123,8 @@ class Library:
             dialogue.setup(db)
             materials.setup(db)
             prompts.setup(db)
+            generation.setup(db)
+            exports.setup(db)
             db.execute("""CREATE TABLE IF NOT EXISTS book_info(
                        id TEXT PRIMARY KEY REFERENCES book(id), revision INTEGER, body TEXT)""")
 

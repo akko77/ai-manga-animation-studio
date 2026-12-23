@@ -18,7 +18,10 @@ def setup(db):
         text TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP, archived INTEGER DEFAULT 0,
         UNIQUE(sid, number))""")
     db.execute("""CREATE TABLE IF NOT EXISTS prompt_template(
-        id TEXT PRIMARY KEY, revision INTEGER, name TEXT, text TEXT NOT NULL)""")
+        id TEXT PRIMARY KEY, revision INTEGER, name TEXT, text TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT '镜头正文')""")
+    if "kind" not in {row[1] for row in db.execute("PRAGMA table_info(prompt_template)")}:
+        db.execute("ALTER TABLE prompt_template ADD COLUMN kind TEXT NOT NULL DEFAULT '镜头正文'")
     db.execute("""CREATE TABLE IF NOT EXISTS prompt_import(
         id TEXT PRIMARY KEY, raw TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS prompt_origin(
@@ -63,6 +66,7 @@ class Archive(StrictModel):
 
 class Template(Content):
     id: str = ""
+    kind: Literal["镜头正文","通用段","每镜结尾"] = "镜头正文"
 
 
 class Imported(Content):
@@ -146,6 +150,11 @@ def check_template(db, uid, expected):
     Studio.check(row[0],expected)
 
 
+def templates(db):
+    return [dict(id=uid,revision=rev,name=name,text=text,kind=kind) for uid,rev,name,text,kind in
+            db.execute("SELECT id,revision,name,text,kind FROM prompt_template ORDER BY rowid DESC")]
+
+
 def routes(resolve):
     api = APIRouter()
 
@@ -154,9 +163,12 @@ def routes(resolve):
         with lib.store.transaction() as db:
             layout, body = Studio.current(db,scene)
             tracks = {s["id"]:track(db,s["id"]) for s in body["shots"]}
-            templates = [dict(id=uid,revision=rev,name=name,text=text) for uid,rev,name,text in
-                         db.execute("SELECT id,revision,name,text FROM prompt_template ORDER BY rowid DESC")]
-            return dict(layout=layout,tracks=tracks,templates=templates)
+            return dict(layout=layout,tracks=tracks,templates=templates(db))
+
+    @api.get("/prompt-templates")
+    def list_templates(lib=Depends(resolve)):
+        with lib.store.transaction() as db:
+            return templates(db)
 
     @api.post("/shots/{sid}/prompts")
     def write(sid: str, body: Draft | Selection | Archive, lib=Depends(resolve)):
@@ -205,10 +217,10 @@ def routes(resolve):
             else:
                 Studio.check(0,body.expected)
             uid = body.id or uuid4().hex
-            db.execute("""INSERT INTO prompt_template VALUES (?,?,?,?) ON CONFLICT(id)
-                       DO UPDATE SET revision=excluded.revision,name=excluded.name,text=excluded.text""",
-                       (uid,body.expected+1,name,body.text))
-            return dict(id=uid,revision=body.expected+1,name=name,text=body.text)
+            db.execute("""INSERT INTO prompt_template(id,revision,name,text,kind) VALUES (?,?,?,?,?) ON CONFLICT(id)
+                       DO UPDATE SET revision=excluded.revision,name=excluded.name,text=excluded.text,kind=excluded.kind""",
+                       (uid,body.expected+1,name,body.text,body.kind))
+            return dict(id=uid,revision=body.expected+1,name=name,text=body.text,kind=body.kind)
 
     @api.delete("/prompt-templates/{uid}")
     def delete_template(uid: str, expected: int, lib=Depends(resolve)):
